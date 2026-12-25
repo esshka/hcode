@@ -142,3 +142,75 @@ fn a_value_in_a_closure() {
     );
     assert_eq!(bed.text("src/lib.rs"), code);
 }
+
+#[test]
+fn eval_runs_code_without_a_test() {
+    let code = "\
+mod inner {
+    use std::fmt::Debug as test;
+
+    pub struct Secret;
+
+    fn twice(n: u8) -> u8 {
+        let all = n * 2;
+        all
+    }
+
+    impl Secret {
+        fn size(&self) -> u8 {
+            twice(4)
+        }
+    }
+
+    pub fn shows(x: impl test) {}
+}
+
+fn name() -> String {
+    \"é\".into()
+} // the end";
+    let mut bed = Bed::cargo(&[("src/lib.rs", code), ("a.py", "x = 1\n")]);
+    // A private function, a method, statements, and a comment.
+    let out = bed.good(
+        "sym(\"twice\") | eval(\"twice(3)\", \"let a = twice(1); a + 1 // why\")\nsym(\"Secret::size\") | eval(\"Secret.size()\")",
+    );
+    assert_eq!(
+        out.trim(),
+        "eval: passed\n  twice(3) = 6\n  let a = twice(1); a + 1 // why = 3\neval: passed\n  Secret.size() = 8"
+    );
+    // At the end of a file, a value that borrows, and the modules below.
+    let script = "file(\"src/lib.rs\") | eval(\"name().as_str()\", \"inner::shows(1)\")";
+    has(
+        &bed.good(script),
+        &["name().as_str() = \"é\"\n", "inner::shows(1) = ()"],
+    );
+    // `eval` is a test for `peek`.
+    let script = "sym(\"twice\") | eval(\"twice(5)\")\nfind(\"n * 2\") | peek(\"n\")";
+    has(&bed.good(script), &["src/lib.rs:7 n = 5\n  twice(5) = 10"]);
+    let out = bed.good("sym(\"twice\") | eval(\"twice(200)\")");
+    has(&out, &["eval: FAILED\n", "src/lib.rs:7:", "overflow"]);
+    assert!(!out.contains("did not run"), "{out}");
+    for (script, parts) in [
+        (
+            "sym(\"twice\") | eval(\"twice(zz)\")",
+            &["does not compile with `eval`", "`zz`", "|twice(zz)"][..],
+        ),
+        ("sym(\"twice\") | eval(\"Secret\")", &["`Debug`", "Secret"]),
+        ("sym(\"twice\") | eval(\"(\")", &["does not fit there"]),
+        ("sym(\"twice\") | eval", &["wrong values", "(code)"]),
+        ("find(\"twice\") | eval(\"1\")", &["exactly one", "found 2"]),
+        ("file(\"a.py\") | eval(\"1\")", &["Rust only"]),
+        (
+            "find(\"n * 2\") | replace(\"n\")\nsym(\"twice\") | eval(\"1\")",
+            &["a script without changes"],
+        ),
+    ] {
+        let out = bed.rejected(script);
+        has(&out, parts);
+        assert!(!out.contains("hcode_"), "{out}");
+        assert_eq!(bed.text("src/lib.rs"), code, "{script}");
+    }
+    has(
+        &bed.look("sym(\"twice\") | eval(\"1\")").unwrap_err(),
+        &["use `run`"],
+    );
+}

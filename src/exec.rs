@@ -208,7 +208,16 @@ fn run(statement: &Statement, env: &mut Env, done: &mut Done) -> Result<(), Faul
                 done.peeks.extend(selection.places.iter().map(|p| Peek {
                     place: p.clone(),
                     values: values.clone(),
+                    is_eval: false,
                 }));
+                return Ok(());
+            }
+            Step::Eval(values) => {
+                done.peeks.push(Peek {
+                    place: only(overlay, &selection, "eval").map_err(at)?,
+                    values: values.clone(),
+                    is_eval: true,
+                });
                 return Ok(());
             }
             Step::Output(out) => {

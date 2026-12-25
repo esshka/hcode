@@ -7,7 +7,8 @@ use std::sync::LazyLock;
 use anchor_mcp::doc::Doc;
 use regex::Regex;
 
-use crate::change::{lines_of, splice};
+use crate::change::{is_rust, lines_of, splice};
+use crate::links::Test;
 use crate::overlay::Overlay;
 use crate::select::{Kind, Place, text_of};
 
@@ -24,6 +25,17 @@ pub struct Peek {
     pub place: Place,
     /// Empty: the result of the selected expression.
     pub values: Vec<String>,
+    /// The values are code for a temporary test in the module of the place.
+    pub is_eval: bool,
+}
+
+/// What `insert` added to the code.
+#[derive(Debug, Default)]
+pub struct Probes {
+    /// A name for each value.
+    pub names: Vec<String>,
+    /// The temporary tests of `eval`.
+    pub evals: Vec<Test>,
 }
 
 /// Code that writes a value. It is on one line, so the line numbers of the file stay correct.
@@ -50,6 +62,48 @@ fn is_call(doc: &Doc, span: &Range<usize>) -> bool {
     })
 }
 
+/// The end of the module around the place, and the names of the modules in this file.
+fn module_of(doc: &Doc, place: &Place) -> (usize, Vec<String>) {
+    let span = match &place.kind {
+        Kind::Symbol(s) | Kind::Body(s) => &s.node,
+        _ => &place.span,
+    };
+    let mut end = doc.text.len();
+    let mut names = Vec::new();
+    let Some(parsed) = doc.parsed() else {
+        return (end, names);
+    };
+    let root = parsed.root();
+    let mut node = root.descendant_for_byte_range(span.start, span.end);
+    while let Some(n) = node {
+        let parts = (n.child_by_field_name("name"), n.child_by_field_name("body"));
+        if let ("mod_item", (Some(name), Some(body))) = (n.kind(), parts) {
+            if names.is_empty() {
+                end = body.end_byte() - 1;
+            }
+            names.insert(0, doc.text[name.byte_range()].to_string());
+        }
+        node = n.parent();
+    }
+    (end, names)
+}
+
+/// A test that writes these values. Each value has its own lines, so a message of the compiler
+/// shows it without the probe.
+fn eval_test(name: &str, values: &[(usize, &String)]) -> String {
+    let all = values.iter().map(|(id, value)| {
+        // Without the braces, a value can borrow from a temporary one.
+        let (open, close) = match value.contains(';') {
+            true => ("({", "})"),
+            false => ("(", ")"),
+        };
+        let probe = probe(*id, "&hcode_it");
+        format!("match {open}\n{value}\n{close} {{ hcode_it =>\n{probe}\n}}\n")
+    });
+    let all: String = all.collect();
+    // The full path: a file can have a different `test`, such as the one of `tokio`.
+    format!("\n#[::std::prelude::v1::test] #[allow(warnings)] fn {name}() {{\n{all}}}\n")
+}
 /// The line of code without the probes, for a message of the compiler.
 pub fn clean(line: &str) -> String {
     static PROBE: LazyLock<Regex> = LazyLock::new(|| {
@@ -62,25 +116,47 @@ pub fn clean(line: &str) -> String {
     let line = PROBE.replace_all(line, "");
     RESULT.replace_all(&line, "$1").into_owned()
 }
-/// Puts the probes into the overlay. Returns a name for each value.
-pub fn insert(overlay: &mut Overlay, peeks: &[Peek]) -> Result<Vec<String>, String> {
-    let mut names = Vec::new();
+/// Puts the probes into the overlay.
+pub fn insert(overlay: &mut Overlay, peeks: &[Peek]) -> Result<Probes, String> {
+    let Probes {
+        mut names,
+        mut evals,
+    } = Probes::default();
     let mut files: Vec<(&Path, Vec<_>)> = Vec::new();
     for peek in peeks {
         let place = &peek.place;
         let doc = text_of(overlay, place)?;
-        let mut name = |at: usize, value: &str| {
-            let line = doc.line_at(at) + 1;
+        let mut name = |at: Option<usize>, value: &str| {
             let one_line = value.split_whitespace().collect::<Vec<_>>().join(" ");
-            names.push(format!("{}:{line} {one_line}", overlay.show(&place.path)));
+            names.push(match at {
+                Some(at) => {
+                    let line = doc.line_at(at) + 1;
+                    format!("{}:{line} {one_line}", overlay.show(&place.path))
+                }
+                None => one_line,
+            });
             names.len() - 1
         };
-        let part = if peek.values.is_empty() {
+        let part = if peek.is_eval {
+            if !is_rust(&place.path) {
+                return Err("`eval` is for Rust only".into());
+            }
+            let (end, mut full) = module_of(&doc, place);
+            let test = format!("hcode_eval_{}", evals.len());
+            let values: Vec<_> = peek.values.iter().map(|v| (name(None, v), v)).collect();
+            let text = eval_test(&test, &values);
+            full.push(test);
+            evals.push(Test {
+                path: place.path.clone(),
+                full: full.join("::"),
+            });
+            (end..end, text)
+        } else if peek.values.is_empty() {
             if place.kind != Kind::Text {
                 return Err("`peek` needs a value here, for example peek(\"x\"). Without one, select an expression with `find`".into());
             }
             let text = &doc.text[place.span.clone()];
-            let probe = probe(name(place.span.start, text), "&hcode_it");
+            let probe = probe(name(Some(place.span.start), text), "&hcode_it");
             let new = format!("(match {text} {{ hcode_it => {{ {probe} hcode_it }} }})");
             (place.span.clone(), new)
         } else {
@@ -100,7 +176,7 @@ pub fn insert(overlay: &mut Overlay, peeks: &[Peek]) -> Result<Vec<String>, Stri
             };
             let is_call = place.kind == Kind::Text && is_call(&doc, &place.span);
             let at = if is_call { place.span.start } else { at };
-            let probes = peek.values.iter().map(|v| probe(name(at, v), v));
+            let probes = peek.values.iter().map(|v| probe(name(Some(at), v), v));
             let probes = probes.collect::<Vec<_>>().join(" ");
             match is_call {
                 // In a closure, the values exist only here and not at the start of the line.
@@ -120,7 +196,7 @@ pub fn insert(overlay: &mut Overlay, peeks: &[Peek]) -> Result<Vec<String>, Stri
         let doc = overlay.doc(path)?;
         overlay.put(path, splice(&doc, path, parts)?)?;
     }
-    Ok(names)
+    Ok(Probes { names, evals })
 }
 
 /// The values in the sequence of the run. Equal values one after the other are one row.

@@ -259,7 +259,7 @@ fn the_examples_of_the_documents_are_scripts() {
         hcode::script::parse(block, &mut commands).unwrap_or_else(|e| panic!("{e}\n{block}"));
     }
     let (steps, sources) = (
-        "body find match line up span refs all expect replace sub before after delete create rename show lines outline count context peek",
+        "body find match line up span refs all expect replace sub before after delete create rename show lines outline count context peek eval",
         "sym file find match help map test again",
     );
     for name in steps.split(' ').chain(sources.split(' ')) {
