@@ -29,6 +29,8 @@ pub struct Memory {
     /// The results by the name in the test program.
     tests: HashMap<String, (bool, u64)>,
     last_change: u64,
+    /// The last script of `run` that wrote nothing.
+    pub kept: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -41,6 +43,10 @@ pub enum TestState {
 }
 
 impl Memory {
+    /// True if this call changed files.
+    pub fn has_written(&self) -> bool {
+        self.last_change == self.call
+    }
     pub fn focus(&mut self, f: Focus) {
         self.focus.retain(|o| *o != f);
         self.focus.push(f);

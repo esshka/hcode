@@ -14,6 +14,7 @@ script text ──parse──> statements ──exec──> overlay (old and new
 | File | Content | I/O |
 | --- | --- | --- |
 | `src/syntax.rs` | The form of a script: text to calls with values and positions | No |
+| `src/again.rs` | `again`: the last script that wrote nothing, with corrections | No |
 | `src/commands.rs` | Commands of the project: `def`, `help`, and the text in place of a name | Through the overlay |
 | `src/script.rs` | The meaning of a script: sources and steps with correct values | No |
 | `src/overlay.rs` | The files at the start of a script, and the files now | Reads |

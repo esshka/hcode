@@ -8,6 +8,7 @@ use clap::ValueEnum;
 use schemars::JsonSchema;
 use serde::Deserialize;
 
+use crate::again::corrected;
 use crate::change::check_syntax;
 use crate::commands::Commands;
 use crate::commit::{Failure, FileChange};
@@ -124,13 +125,32 @@ impl Session {
         Ok(text)
     }
 
+    /// True if `again` has a script.
+    pub fn has_kept(&self) -> bool {
+        self.memory.kept.is_some()
+    }
     pub fn run(&mut self, p: &RunParams) -> Result<String, Failure> {
-        let rejected = Failure::Rejected;
         self.memory.call += 1;
+        let kept = self.memory.kept.as_deref();
+        let again = corrected(&p.script, kept).map_err(Failure::Rejected)?;
+        let is_again = again.is_some();
+        let text = again.unwrap_or_else(|| p.script.clone());
+        let result = self.run_text(p, &text);
+        match &result {
+            Err(Failure::Rejected(_)) => self.memory.kept = Some(text),
+            Ok(_) if p.dry_run => self.memory.kept = Some(text),
+            Ok(_) if !is_again && !self.memory.has_written() => {}
+            _ => self.memory.kept = None,
+        }
+        result
+    }
+
+    fn run_text(&mut self, p: &RunParams, text: &str) -> Result<String, Failure> {
+        let rejected = Failure::Rejected;
         let call = self.memory.call;
         let mut overlay = Overlay::new(&self.ws, &self.roots).map_err(rejected)?;
         let mut commands = Commands::load(&mut overlay);
-        let script = parse(&p.script, &mut commands).map_err(rejected)?;
+        let script = parse(text, &mut commands).map_err(rejected)?;
         let show = |p: &Path| self.ws.show(p);
         let mut env = Env {
             overlay: &mut overlay,
@@ -151,7 +171,7 @@ impl Session {
         let t = overlay.transaction();
         drop(overlay);
         check_syntax(&t, show).map_err(rejected)?;
-        let mut head = lost(&t, &p.script);
+        let mut head = lost(&t, text);
         if t.files.is_empty() && script.iter().any(|i| changes_code(i).is_some()) {
             head.push("no change: the files already have this text".into());
         }

@@ -6,6 +6,7 @@ Change, the last step: replace("new"), sub("old word", "new"), before("lines"), 
 More than one place needs `all` or `expect(n)` before the change.
 Show, the last step: context (Rust code around: the symbol, types and functions it uses, its uses, tests), show, outline, count, file("a.rs") | lines(5, 20).
 Alone: map (your symbols, their links, what is open), test (after changes: runs the tests that reach them; a new failure takes the script back) or test("all").
+After an error or a dry run, do not send the script again: again("old part", "new part") corrects the kept script and runs it, and again alone repeats it.
 Commands: help lists the commands of this project, help("word") explains one word. For steps that you repeat, add a command: def name(a) { find("x($a)") | all | delete }. It stays in the project.
 Example:
 sym("Store::load") | rename("read")

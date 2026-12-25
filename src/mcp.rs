@@ -8,6 +8,7 @@ use schemars::JsonSchema;
 use serde::Deserialize;
 use tokio::sync::Mutex;
 
+use crate::commit::Failure;
 use crate::session::{LookParams, RunParams, Session};
 
 #[derive(Debug, Default, Deserialize, JsonSchema)]
@@ -22,6 +23,8 @@ This is your editor: read and change code with short scripts. Start with `contex
 `sym(\"name\") | context` or `find(\"word\", \"src/**\") | context`. For Rust, it shows the code, what it uses, and its tests. Put the full task in one `run`, and end it with `test`: all changes stay, or none. \
 Do not read a file again after a change, and do not run cargo check: `run` does it, for the tests too.";
 
+const KEPT: &str =
+    "(the script is kept: `run` again(\"old\", \"new\") corrects a part, and again repeats it)";
 #[derive(Clone)]
 struct Server {
     session: Arc<Mutex<Session>>,
@@ -55,8 +58,13 @@ impl Server {
         annotations(read_only_hint = false, destructive_hint = true)
     )]
     async fn run(&self, Parameters(p): Parameters<RunParams>) -> Result<String, String> {
-        self.call(move |s| s.run(&p).map_err(|e| e.to_string()))
-            .await
+        self.call(move |s| {
+            s.run(&p).map_err(|e| match e {
+                Failure::Rejected(_) if s.has_kept() => format!("{e}\n{KEPT}"),
+                _ => e.to_string(),
+            })
+        })
+        .await
     }
 
     #[tool(

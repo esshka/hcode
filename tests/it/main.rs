@@ -1,5 +1,6 @@
 //! One program for all tests, so that they run at the same time.
 
+mod again;
 mod bed;
 mod changes;
 mod check;

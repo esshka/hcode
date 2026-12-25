@@ -45,7 +45,8 @@ Do not read a file again after a change, and do not run `cargo check`. You have 
 | To change many places at once | `find("text") \| all \| replace("new")` |
 | To know that it is correct | `test`, or `test("all")` |
 | To go back | the tool `undo`, up to 100 scripts |
-| To see a change first | `run` with `dry_run` |
+| To see a change first | `run` with `dry_run`, then `again` |
+| To correct a rejected script | `again("old", "new")` |
 | To keep a change that does not compile yet | `run` with `check: "report"` |
 | To explain a word | `help("span")`, `help("language")` |
 
@@ -66,7 +67,7 @@ You fell into these. Do not do it again.
 - `"#` ends a raw text `r#"..."#`. Code with `"#[test]` needs `r##"..."##`.
 - `\s` in `match` also matches the end of a line. Use `^[ \t]*` for the start of a line.
 - This editor does not format code. Run `cargo fmt` at the end.
-- A rejected script did nothing, so send the full corrected script again.
+- Do not send a rejected script again. It is kept: `again("old", "new")` corrects it, and `again` repeats it.
 - Line numbers are only for reading. Select with `sym`, `find`, or `span`.
 - `NOTHING RAN` is not a success. The code has no test: write one.
 - `test` does not see calls through macros or function pointers. Before a release, use `test("all")`.

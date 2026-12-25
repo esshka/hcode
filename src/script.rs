@@ -80,7 +80,7 @@ impl Statement {
     }
 }
 
-pub const SOURCES: [(&str, &str); 7] = [
+pub const SOURCES: [(&str, &str); 8] = [
     ("sym", "(name)"),
     ("file", "(path)"),
     ("find", "(text) or (text, glob)"),
@@ -88,6 +88,7 @@ pub const SOURCES: [(&str, &str); 7] = [
     ("help", "() or (word)"),
     ("map", "() or (\"signatures\")"),
     ("test", "() or (\"all\")"),
+    ("again", "() or (old, new)"),
 ];
 
 pub const STEPS: [(&str, &str); 22] = [
@@ -231,6 +232,9 @@ fn source(name: &str, args: Vec<Value>) -> Result<Source, String> {
         ("map", Some(Value::Text(w)), None, _) if w == "signatures" => Source::Map(true),
         ("test", None, ..) => Source::Test(false),
         ("test", Some(Value::Text(w)), None, _) if w == "all" => Source::Test(true),
+        ("again", ..) => {
+            return Err("`again` is for `run` only, and is alone in its script".into());
+        }
         ("help", None, ..) => Source::Help(None),
         ("help", Some(Value::Text(w)), None, _) => Source::Help(Some(w)),
         _ => {

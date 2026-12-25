@@ -96,6 +96,8 @@ fn a_session() {
     let old = bed.text("src/lib.rs");
     let mut client = Client::new(&bed);
     client.start();
+    let (ok, out) = client.call("run", json!({"script": "again"}));
+    assert!(!ok && !out.contains("is kept"), "{out}");
     let (ok, out) = client.call("run", json!({"script": "sym(\"one\") | rename(\"first\")"}));
     assert!(ok, "{out}");
     has(&out, &["src/lib.rs: 1 first, 7 two", "check: passed"]);
@@ -104,6 +106,7 @@ fn a_session() {
         json!({"script": "sym(\"two\") | body | replace(\"gone()\")"}),
     );
     assert!(!ok && out.starts_with("REJECTED"), "{out}");
+    has(&out, &["the script is kept"]);
     let (ok, out) = client.call("look", json!({"script": "sym(\"two\") | delete"}));
     assert!(!ok && out.contains("use `run`"), "{out}");
     has(&bed.text("src/lib.rs"), &["    first()\n"]);

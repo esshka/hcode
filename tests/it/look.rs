@@ -253,13 +253,14 @@ fn the_examples_of_the_documents_are_scripts() {
         .unwrap()
         .1;
     let all = blocks.iter().chain(&readme);
+    let all = all.filter(|b| !b.starts_with("again"));
     for block in all.map(|b| b.split("```").next().unwrap()).chain([tool]) {
         let mut commands = hcode::commands::Commands::default();
         hcode::script::parse(block, &mut commands).unwrap_or_else(|e| panic!("{e}\n{block}"));
     }
     let (steps, sources) = (
         "body find match line up span refs all expect replace sub before after delete create rename show lines outline count context",
-        "sym file find match help map test",
+        "sym file find match help map test again",
     );
     for name in steps.split(' ').chain(sources.split(' ')) {
         assert!(

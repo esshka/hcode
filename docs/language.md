@@ -38,6 +38,7 @@ sym("main") | body | replace(r#"println!("a\n");"#)
 | `help`, `help(word)` | The commands of the project, or the text about one command or step. No steps can follow |
 | `map`, `map("signatures")` | The symbols that you work on, their links, and what is still open. No steps can follow |
 | `test`, `test("all")` | Runs the tests that reach the changes of this script, or all tests. No steps can follow |
+| `again`, `again(old, new)` | The last script that wrote nothing, with a correction. Only for `run`, and alone in the script |
 
 A regular expression looks at the full file, so `\s` also matches the end of a line. For spaces at the start of a line, use `^[ \t]*`.
 
@@ -184,6 +185,18 @@ test("all")
 
 If a script removes a test or a different symbol, and its text does not have the name, the answer starts with `guard:`. A test that has no `#[test]` now, or a new `#[ignore]`, is in the list too. The change stays. Use `undo` if you did not want it.
 
+## Again
+
+If `run` rejects a script, it keeps the text. Do not send all of it again. Send the correction:
+
+```hcode
+again("sym(\"lod\")", "sym(\"load\")")
+```
+
+- The old text must be one time in the script. More `again` lines correct more parts, one after the other.
+- If a correction is wrong too, the kept script has the corrections that you made.
+- `again` alone runs it with no change: after a dry run, after an error that showed you new code, or with a different check mode.
+- A script that was written is not kept, so `again` cannot do a change two times. `look` keeps nothing, and a `look` between does no harm.
 ## Commands of the project
 
 `def` adds a command. Give a name to steps that you use again and again. A command stays in the project, in `.hcode/commands.hc`, and works in each later script. A new `def` with the same name replaces it, and `undo` takes it back.
