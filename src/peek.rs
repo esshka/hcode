@@ -116,6 +116,10 @@ pub fn clean(line: &str) -> String {
     let line = PROBE.replace_all(line, "");
     RESULT.replace_all(&line, "$1").into_owned()
 }
+/// A value on one line, as its name in the answer.
+pub fn one_line(value: &str) -> String {
+    value.split_whitespace().collect::<Vec<_>>().join(" ")
+}
 /// Puts the probes into the overlay.
 pub fn insert(overlay: &mut Overlay, peeks: &[Peek]) -> Result<Probes, String> {
     let Probes {
@@ -127,7 +131,7 @@ pub fn insert(overlay: &mut Overlay, peeks: &[Peek]) -> Result<Probes, String> {
         let place = &peek.place;
         let doc = text_of(overlay, place)?;
         let mut name = |at: Option<usize>, value: &str| {
-            let one_line = value.split_whitespace().collect::<Vec<_>>().join(" ");
+            let one_line = one_line(value);
             names.push(match at {
                 Some(at) => {
                     let line = doc.line_at(at) + 1;
@@ -139,7 +143,7 @@ pub fn insert(overlay: &mut Overlay, peeks: &[Peek]) -> Result<Probes, String> {
         };
         let part = if peek.is_eval {
             if !is_rust(&place.path) {
-                return Err("`eval` is for Rust only".into());
+                return Err("`eval` is for Rust and C++ only".into());
             }
             let (end, mut full) = module_of(&doc, place);
             let test = format!("hcode_eval_{}", evals.len());

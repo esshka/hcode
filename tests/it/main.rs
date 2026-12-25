@@ -9,6 +9,7 @@ mod cli;
 mod commands;
 mod context;
 mod cpp;
+mod cpp_peek;
 mod format;
 mod guard;
 mod look;

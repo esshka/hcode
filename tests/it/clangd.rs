@@ -126,8 +126,6 @@ fn what_cpp_cannot_do_says_so() {
             "Use a new script",
         ),
         ("sym(\"Store::load\") | test", "Name them"),
-        ("sym(\"Store::load\") | peek(\"a\")", "Rust only"),
-        ("sym(\"Store::load\") | eval(\"1\")", "Rust only"),
     ] {
         has(&bed.rejected(script), &[part]);
         assert_eq!(bed.text("src/store.cpp"), STORE, "{script}");

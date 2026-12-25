@@ -125,7 +125,7 @@ file("src/old.rs") | delete
 | `context`, `context("all")` | For up to 8 symbols: the code, the types and the functions that it uses, its uses, and the tests that reach it. A match stands for the symbol around it |
 | `test` | Runs the tests that reach the selected symbols |
 | `peek`, `peek(value, ...)` | Values of the code while its tests run |
-| `eval(code, ...)` | The value of new code that runs in the module of the selection |
+| `eval(code, ...)` | The value of new code that runs in the module of the selection, or in the file for C++ |
 
 ```hcode
 file("src/main.rs") | lines(5, 20)
@@ -201,7 +201,7 @@ test("size")
 - `context` shows the declaration in the header together with the code. It does not know the tests.
 - The first use in a project reads all files, which can take a minute. Later, only what changed is new. After a change of a header, these are all files that include it.
 - `rename` can follow other changes in a script. `refs`, `context`, and `map` cannot, because `clangd` reads the files on the disk: use a new script.
-- `peek` and `eval` do not work.
+- `peek` and `eval` work in a different way: see their sections.
 
 ## Peek
 
@@ -228,6 +228,18 @@ tests::adds: passed
 - A value needs `Debug`. If it has none, look at a part of it.
 - A script with `peek` cannot change code. To look into a change that breaks a test, write it with the check mode `report`, use `peek`, and then `undo` or repair it.
 - It needs `run`, because it runs code. The files are the same after it.
+
+For C++, name the test, or use `eval`:
+
+```hcode
+find("hidden(i.size)") | peek
+find("sum += ") | peek("i.name", "sum")
+test("load")
+```
+
+- A probe is before the smallest statement around the selection. For the values in a loop, select a part of its body, and not of its head.
+- `clang` shows all fields of a struct. `gcc` shows only its name, if it has no `<<`.
+- It needs CMake and C++17, and it builds the project two times: with the probes, and without them at your next `test`.
 
 ## Eval
 
@@ -257,6 +269,16 @@ eval: passed
 - The value needs `Debug`. `await` does not work: start the runtime of the project in the code.
 - Each call compiles the crate again, and nothing stays between two calls. What the code does to files or to a network stays.
 - Like `peek`, it needs `run`, and its script cannot change code.
+
+For C++, the code runs at the start of `main` of a program that uses the file, in place of the program. `hcode` finds this program, and prefers a test.
+
+```hcode
+sym("Store::load") | eval("Store().load(3)", "auto s = Store(); s.load(1) + 2")
+```
+
+- It sees all names of the file, also in a namespace without a name. It does not see private members of a class.
+- A script can have one `eval`, with more values, and no `test`.
+- It needs a CMake program with its own `main`. A test program with the `main` of a library, as from GoogleTest, does not work.
 
 ## Guard
 

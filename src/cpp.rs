@@ -16,9 +16,12 @@ use serde_json::Value;
 
 use crate::check::{CompileError, run};
 use crate::commit::Transaction;
+use crate::peek::VARIABLE;
 use crate::testing::{Group, MAX_ROWS, Outcome};
 
 const DATABASE: &str = "compile_commands.json";
+/// The start of the name of `peek.h` in the code.
+pub const HELPER: &str = "hcode_peek_";
 pub const NO_DATABASE: &str = "there is no compile_commands.json. To make it: cmake -S . -B build -DCMAKE_EXPORT_COMPILE_COMMANDS=ON";
 
 pub fn is_cpp(path: &Path) -> bool {
@@ -159,6 +162,11 @@ fn commands(database: &Path) -> Result<Vec<Unit>, String> {
     units.ok_or_else(|| bad(&"an entry without a file or a command"))
 }
 
+/// True if a command compiles this file itself.
+pub fn is_compiled(database: &Path, path: &Path) -> Result<bool, String> {
+    Ok(commands(database)?.iter().any(|u| u.file == path))
+}
+
 /// The C++ files below this directory.
 pub fn sources(root: &Path) -> impl Iterator<Item = PathBuf> {
     let files = WalkBuilder::new(root).build().filter_map(Result::ok);
@@ -288,8 +296,15 @@ fn read(dir: &Path, text: &str) -> Vec<CompileError> {
         is_named = !is_library(&path);
         let source = std::fs::read(&path).unwrap_or_default();
         let source = String::from_utf8_lossy(&source);
+        // `cpp_peek.rs` adds two lines that the numbers do not count.
+        let first = source.lines().next().unwrap_or_default();
+        let more = 2 * usize::from(first.starts_with("#include") && first.contains(HELPER));
         out.push(CompileError {
-            source: source.lines().nth(number(2) - 1).unwrap_or_default().into(),
+            source: source
+                .lines()
+                .nth(number(2) - 1 + more)
+                .unwrap_or_default()
+                .into(),
             path,
             line: number(2),
             column: number(3),
@@ -301,14 +316,27 @@ fn read(dir: &Path, text: &str) -> Vec<CompileError> {
 }
 
 fn is_library(path: &Path) -> bool {
-    let parts = ["/usr/", "/Library/", "/Applications/", "/opt/", "/c++/"];
+    let parts = [
+        "/usr/",
+        "/Library/",
+        "/Applications/",
+        "/opt/",
+        "/c++/",
+        HELPER,
+    ];
     let path = path.to_string_lossy();
     parts.iter().any(|p| path.contains(p))
 }
 
 /// Builds all targets, and runs these tests, or all if there are no names.
 pub fn test(build: &Path, group: &Group, limit: Duration) -> Result<Outcome, String> {
-    let result = build_and_run(build, group, limit);
+    make(build, None, limit)?;
+    ctest(build, &group.names, None, limit)
+}
+
+/// Builds one target, or all.
+pub fn make(build: &Path, target: Option<&str>, limit: Duration) -> Result<(), String> {
+    let result = make_now(build, target, limit);
     // Old versions of `make` compare full seconds. A file that changes in the second of this
     // build would look built, and the next tests would run the old program.
     let now = SystemTime::now().duration_since(UNIX_EPOCH);
@@ -317,25 +345,37 @@ pub fn test(build: &Path, group: &Group, limit: Duration) -> Result<Outcome, Str
     result
 }
 
-fn build_and_run(build: &Path, group: &Group, limit: Duration) -> Result<Outcome, String> {
+fn make_now(build: &Path, target: Option<&str>, limit: Duration) -> Result<(), String> {
     let mut command = Command::new("cmake");
     command
         .args(["--build", ".", "--parallel", &jobs().to_string()])
+        .args(target.into_iter().flat_map(|t| ["--target", t]))
         .current_dir(build);
     let (ok, out, err) = run(&mut command, limit)?;
-    if !ok {
-        let text = format!("{out}\n{err}");
-        let errors = text.lines().filter(|l| l.contains("error"));
-        let errors: Vec<&str> = errors.take(MAX_ROWS).collect();
-        return Err(match errors.is_empty() {
-            true => format!("the build failed:\n{}", end(&text)),
-            false => format!("the build failed:\n{}", errors.join("\n")),
-        });
+    if ok {
+        return Ok(());
     }
+    let text = format!("{out}\n{err}");
+    let errors = text.lines().filter(|l| l.contains("error"));
+    let errors: Vec<&str> = errors.take(MAX_ROWS).collect();
+    Err(match errors.is_empty() {
+        true => format!("the build failed:\n{}", end(&text)),
+        false => format!("the build failed:\n{}", errors.join("\n")),
+    })
+}
+
+/// Runs these tests, or all. The probes of `peek` write to the file `values`.
+pub fn ctest(
+    build: &Path,
+    names: &[String],
+    values: Option<&Path>,
+    limit: Duration,
+) -> Result<Outcome, String> {
     let mut command = Command::new("ctest");
     command.arg("--output-on-failure").current_dir(build);
-    if !group.names.is_empty() {
-        let names: Vec<String> = group.names.iter().map(|n| regex::escape(n)).collect();
+    command.envs(values.map(|v| (VARIABLE, v)));
+    if !names.is_empty() {
+        let names: Vec<String> = names.iter().map(|n| regex::escape(n)).collect();
         command.args(["-R", &format!("^({})$", names.join("|"))]);
     }
     let (ok, out, err) = run(&mut command, limit)?;
@@ -347,6 +387,23 @@ fn build_and_run(build: &Path, group: &Group, limit: Duration) -> Result<Outcome
         )),
         false => Ok(result),
     }
+}
+
+/// Runs a program whose `main` starts with the code of `eval`. The error is its last output.
+pub fn start(
+    program: &Path,
+    build: &Path,
+    values: &Path,
+    limit: Duration,
+) -> Result<Result<(), String>, String> {
+    let mut command = Command::new(program);
+    command.current_dir(build).env(VARIABLE, values);
+    let (ok, _, err) = run(&mut command, limit)?;
+    Ok(match (ok, err.trim().is_empty()) {
+        (true, _) => Ok(()),
+        (_, true) => Err("the program stopped without a message, as after a bad pointer".into()),
+        _ => Err(end(&err)),
+    })
 }
 
 fn results(out: &str) -> Outcome {

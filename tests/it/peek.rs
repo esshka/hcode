@@ -198,7 +198,7 @@ fn name() -> String {
         ("sym(\"twice\") | eval(\"(\")", &["does not fit there"]),
         ("sym(\"twice\") | eval", &["wrong values", "(code)"]),
         ("find(\"twice\") | eval(\"1\")", &["exactly one", "found 2"]),
-        ("file(\"a.py\") | eval(\"1\")", &["Rust only"]),
+        ("file(\"a.py\") | eval(\"1\")", &["Rust and C++ only"]),
         (
             "find(\"n * 2\") | replace(\"n\")\nsym(\"twice\") | eval(\"1\")",
             &["a script without changes"],

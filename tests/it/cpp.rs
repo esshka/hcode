@@ -6,7 +6,7 @@ use hcode::session::Mode;
 
 use crate::bed::{Bed, has, reason};
 
-const CMAKE: &str = "\
+pub const CMAKE: &str = "\
 cmake_minimum_required(VERSION 3.20)
 project(t CXX)
 set(CMAKE_CXX_STANDARD 20)
@@ -78,7 +78,14 @@ pub fn files() -> Bed {
 }
 
 pub fn project() -> Bed {
-    let bed = files();
+    configured(files())
+}
+
+pub fn project_of(files: &[(&str, &str)]) -> Bed {
+    configured(Bed::new(files))
+}
+
+fn configured(bed: Bed) -> Bed {
     let mut cmake = Command::new("cmake");
     cmake.args([
         "-S",
