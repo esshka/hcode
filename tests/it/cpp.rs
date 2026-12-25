@@ -159,6 +159,29 @@ fn an_old_cpp_error_does_not_count_and_a_new_one_on_its_line_does() {
     has(&out, &["check: passed"]);
 }
 
+/// A repair of one file does not hide a new error in a different one.
+#[test]
+fn a_repair_does_not_excuse_an_error_in_a_different_file() {
+    let mut bed = project();
+    bed.write("src/other.cpp", "int other() {\n    return gone;\n}\n");
+    let script = "find(\"return gone\") | replace(\"return 1\")\nsym(\"Store::load\") | body | replace(\"return lost;\")";
+    let e = reason(bed.run_as(script, Mode::Strict));
+    has(&e, &["adds 1 compiler errors", "src/store.cpp:4:", "lost"]);
+    assert_eq!(bed.text("src/store.cpp"), STORE);
+
+    // The old error of the header hid this one, so the repair stays.
+    bed.write(
+        "src/other.cpp",
+        "#include \"none.h\"\nint other() {\n    return gone;\n}\n",
+    );
+    let script = "find(\"#include \\\"none.h\\\"\\n\") | delete";
+    let out = bed.run_as(script, Mode::Strict).unwrap();
+    has(
+        &out,
+        &["1 other errors are visible now", "src/other.cpp:2:"],
+    );
+}
+
 /// The grammar has a false error for this line.
 #[test]
 fn correct_code_that_the_grammar_does_not_know_stays() {

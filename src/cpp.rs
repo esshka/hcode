@@ -43,7 +43,7 @@ pub fn build_of(path: &Path) -> Option<PathBuf> {
     build.join("CMakeCache.txt").is_file().then_some(build)
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 struct Unit {
     file: PathBuf,
     dir: PathBuf,
@@ -161,8 +161,11 @@ fn users(includes: &[(PathBuf, Vec<String>)], path: &Path) -> HashSet<PathBuf> {
     out
 }
 
-/// The errors of these files. The compiler writes nothing.
-pub fn check(units: &Units, limit: Duration) -> Result<Vec<CompileError>, String> {
+/// The errors of these files, and the files that have them. The compiler writes nothing.
+///
+/// Only these files matter for the old state. The compiler reads each file alone, so an error in
+/// one of them never hides an error in a different one.
+pub fn check(units: &Units, limit: Duration) -> Result<(Vec<CompileError>, Units), String> {
     // A script can add a file, so the old state does not have it.
     let all: Vec<&Unit> = units.all.iter().filter(|u| u.file.is_file()).collect();
     let next = AtomicUsize::new(0);
@@ -171,20 +174,26 @@ pub fn check(units: &Units, limit: Duration) -> Result<Vec<CompileError>, String
         for _ in 0..jobs().min(all.len()) {
             s.spawn(|| {
                 while let Some(unit) = all.get(next.fetch_add(1, Ordering::Relaxed)) {
-                    let result = compile(unit, limit);
+                    let result = compile(unit, limit).map(|e| (e, Unit::clone(unit)));
                     results.lock().expect("no panic").push(result);
                 }
             });
         }
     });
     let results = results.into_inner().expect("no panic");
-    let errors: Vec<Vec<CompileError>> = results.into_iter().collect::<Result<_, _>>()?;
+    let results: Vec<(Vec<CompileError>, Unit)> = results.into_iter().collect::<Result<_, _>>()?;
+    let bad = results.into_iter().filter(|(errors, _)| !errors.is_empty());
+    let (errors, all): (Vec<_>, Vec<_>) = bad.unzip();
     let mut errors = errors.concat();
     // More than one file can have the error of a header.
     let place = |e: &CompileError| (e.path.clone(), e.line, e.column, e.message.clone());
     errors.sort_by_key(place);
     errors.dedup_by_key(|e| place(e));
-    Ok(errors)
+    let failed = Units {
+        all,
+        notes: Vec::new(),
+    };
+    Ok((errors, failed))
 }
 
 /// Half of the processors, because a compiler needs much memory.
