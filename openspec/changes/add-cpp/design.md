@@ -20,6 +20,7 @@ The grammar has false errors for correct code. If there is a compile command, th
 
 A full build of the game takes minutes, and one file takes 1 to 2 seconds. The search for `#include` compares only the last part of a path. So it can find too many files, but not too few. *Alternative:* `clangd`. It starts slowly, and it does not report errors in files that are not open.
 
+After an error, only the files with errors compile again with the old code. The compiler reads each file alone, so an error in one of them never hides an error in a different one. For the same reason, a repair in one file does not excuse a new error in another.
 ### 3. The script names the tests
 
 Without `clangd`, nothing tells which test reaches a function. `NOTHING RAN` for each change would teach the agent to ignore it. So `test` alone is an error that shows the correct form.

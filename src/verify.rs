@@ -249,7 +249,7 @@ impl Verify<'_> {
         units: &Units,
     ) -> Result<Vec<String>, Failure> {
         match (check_all(all, units, self.limit), self.mode) {
-            (Ok(errors), _) if errors.is_empty() => {
+            (Ok((errors, _)), _) if errors.is_empty() => {
                 let cpp = format!("{} C++ files compile", units.len());
                 let what = match (all.is_empty(), units.is_empty()) {
                     (true, _) => cpp,
@@ -258,7 +258,7 @@ impl Verify<'_> {
                 };
                 Ok(vec![format!("check: passed, {what}")])
             }
-            (Ok(errors), Mode::Report) => {
+            (Ok((errors, _)), Mode::Report) => {
                 let title = format!("check: {} compiler errors", errors.len());
                 Ok(self.list(title, &errors))
             }
@@ -267,7 +267,7 @@ impl Verify<'_> {
                 self.take_back(t)?;
                 Err(Failure::Rejected(format!("{e}\n{OTHER_MODES}")))
             }
-            (Ok(errors), _) => self.compared(t, errors, all, units),
+            (Ok((errors, failed)), _) => self.compared(t, errors, all, &failed),
         }
     }
 
@@ -279,7 +279,7 @@ impl Verify<'_> {
         units: &Units,
     ) -> Result<Vec<String>, Failure> {
         self.take_back(t)?;
-        let before = check_all(all, units, self.limit)
+        let (before, _) = check_all(all, units, self.limit)
             .map_err(|e| Failure::Rejected(format!("the check of the old code: {e}")))?;
         match compare(&before, errors) {
             Verdict::Reject(new) => {
@@ -353,14 +353,15 @@ fn failures<'f>(
     rows
 }
 
+/// The errors, and the C++ files that have them.
 fn check_all(
     roots: &BTreeSet<PathBuf>,
     units: &Units,
     limit: Duration,
-) -> Result<Vec<CompileError>, String> {
-    let mut all = cpp::check(units, limit)?;
+) -> Result<(Vec<CompileError>, Units), String> {
+    let (mut all, failed) = cpp::check(units, limit)?;
     for root in roots {
         all.extend(check::check(root, limit)?);
     }
-    Ok(all)
+    Ok((all, failed))
 }
