@@ -4,6 +4,7 @@ mod again;
 mod bed;
 mod changes;
 mod check;
+mod clangd;
 mod cli;
 mod commands;
 mod context;

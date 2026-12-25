@@ -11,7 +11,7 @@ use crate::commit::{Failure, Transaction, commit};
 use crate::cpp::{self, Units};
 use crate::links::Test;
 use crate::peek::{Probes, clean, rows};
-use crate::rust::Rust;
+use crate::servers::Servers;
 use crate::session::Mode;
 use crate::testing::{Group, Outcome, Plan, alone, by_workspace, is_same, name_of, test};
 
@@ -22,7 +22,7 @@ const OTHER_MODES: &str =
 
 pub struct Verify<'a> {
     pub ws: &'a Workspace,
-    pub rust: &'a mut Rust,
+    pub servers: &'a mut Servers,
     pub no_exec: bool,
     pub mode: Mode,
     /// For each run of a program.
@@ -219,7 +219,7 @@ impl Verify<'_> {
 
     fn write(&mut self, t: &Transaction) -> Result<(), Failure> {
         // Also after an error: a file can have the new text for a short time.
-        self.rust.wrote(t.files.iter().map(|f| f.path.clone()));
+        self.servers.wrote(t.files.iter().map(|f| f.path.clone()));
         commit(self.ws, t)
     }
 

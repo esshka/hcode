@@ -1,17 +1,18 @@
 //! What an agent needs before it changes a symbol: the code, the types, the calls, the uses, and
-//! the tests. For Rust only.
+//! the tests. For Rust and C++.
 
 use std::collections::{BTreeMap, HashSet};
 use std::path::PathBuf;
 
 use anchor_mcp::doc::Doc;
 
-use crate::links::{Key, declaration, is_test, key, symbol, tests};
+use crate::cpp::is_cpp;
+use crate::links::{Key, declaration, is_other_half, is_test, key, symbol, tests};
 use crate::overlay::Overlay;
 use crate::report::Output;
-use crate::rust::Rust;
 use crate::seen::Seen;
 use crate::select::{Place, Sym, around, home};
+use crate::servers::Servers;
 
 /// The signature stands for a larger type or function.
 const MAX_CODE: usize = 60;
@@ -39,7 +40,7 @@ fn title(text: &str) -> Output {
 /// `is_full`.
 pub fn context(
     overlay: &mut Overlay,
-    rust: &mut Rust,
+    servers: &mut Servers,
     seen: &Seen,
     places: &[Place],
     is_full: bool,
@@ -51,10 +52,21 @@ pub fn context(
     for p in places {
         let doc = overlay.doc(&p.path)?;
         out.extend(symbol(p).map(|s| code(p.path.clone(), doc, s)));
-        for place in rust.definitions(overlay, p)? {
+        for place in servers.definitions(overlay, p)? {
             used.insert(key(&place), place);
         }
-        uses.extend(rust.refs(overlay, p)?);
+        uses.extend(servers.refs(overlay, p)?);
+    }
+    // The declaration of a function is not code that it calls.
+    let is_half = |p: &Place| places.iter().any(|o| is_other_half(o, p));
+    let halves: Vec<Place> = used.values().filter(|p| is_half(p)).cloned().collect();
+    used.retain(|_, p| !is_half(p));
+    if !halves.is_empty() {
+        out.push(title("its other part: the declaration, or the code"));
+    }
+    for p in &halves {
+        let doc = overlay.doc(&p.path)?;
+        out.extend(symbol(p).map(|s| code(p.path.clone(), doc, s)));
     }
     // A short function often only passes the work on, so the code behind it matters too.
     for p in used.clone().into_values() {
@@ -66,12 +78,22 @@ pub fn context(
             .all(|s| s.lines.1 - s.lines.0 <= SHORT);
         let is_value = symbol(&p).is_some_and(|s| declaration(&doc, s).0 == "value");
         if is_long && from_short && is_value {
-            for place in rust.definitions(overlay, &p)? {
+            for place in servers.definitions(overlay, &p)? {
                 used.insert(key(&place), place);
             }
         }
     }
     used.retain(|k, _| !own.contains(k));
+    // A member without code is in the class already, if the class is not too large to show.
+    let is_member = |p: &Place, class: &Place| {
+        let (Some(s), Some(c)) = (symbol(p), symbol(class)) else {
+            return false;
+        };
+        let is_inside = c.node.start < s.node.start && s.node.end <= c.node.end;
+        is_inside && s.body.is_none() && p.path == class.path && c.lines.1 - c.lines.0 <= MAX_CODE
+    };
+    let classes: Vec<Place> = used.values().filter(|p| is_cpp(&p.path)).cloned().collect();
+    used.retain(|_, p| !classes.iter().any(|c| is_member(p, c)));
     let mut known = Vec::new();
     if !is_full {
         for (k, p) in &used {
@@ -99,7 +121,17 @@ pub fn context(
         )));
     }
     out.extend(callers(overlay, &own, &uses)?);
-    let tests = tests(overlay, rust, places)?;
+    let (cpp, places): (Vec<Place>, Vec<Place>) =
+        places.iter().cloned().partition(|p| is_cpp(&p.path));
+    if !cpp.is_empty() {
+        out.push(title(
+            "tests: hcode does not know which ones reach C++ code. Name them: test(\"name\")",
+        ));
+    }
+    if places.is_empty() {
+        return Ok(out);
+    }
+    let tests = tests(overlay, servers, &places)?;
     let name = |t: &crate::links::Test| format!("{}::{}", overlay.show(&t.path), t.full);
     let shown: Vec<String> = tests.found.iter().take(MAX_TESTS).map(name).collect();
     let more = tests.found.len() - shown.len();

@@ -52,7 +52,7 @@ find("TODO", "src/**/*.rs")
 match("fn \w+_old", "*.rs")
 ```
 
-A symbol includes the comments and attributes directly above it. Symbols work in Rust, Go, TypeScript, JavaScript, Python, Ruby, Clojure, Dart, Swift, Kotlin, and C++. `rename` and `refs` work in Rust only.
+A symbol includes the comments and attributes directly above it. Symbols work in Rust, Go, TypeScript, JavaScript, Python, Ruby, Clojure, Dart, Swift, Kotlin, and C++. `rename`, `refs`, `context`, and the links of `map` work in Rust and C++ only.
 
 ## Selection steps
 
@@ -63,7 +63,7 @@ A symbol includes the comments and attributes directly above it. Symbols work in
 | `line` | The full lines |
 | `up` | The smallest symbol around the selection |
 | `span(first, last)` | The lines from the one line with the first text to the next line with the last text |
-| `refs` | All uses of a Rust symbol, without the declaration |
+| `refs` | All uses of a symbol, without the declaration |
 | `all` | The same places. The next change can change all of them |
 | `expect(n)` | As `all`, and an error if the number of places is not `n` |
 
@@ -88,7 +88,7 @@ find("retry(1)") | expect(2) | replace("retry(3)")
 | `before(text)`, `after(text)` | Adds lines before or after the selection. After `body`, at the start or the end of the body |
 | `delete` | Removes the selection. After `file`, it removes the file |
 | `create(text)` | Makes the file. It must not exist |
-| `rename(name)` | Renames a Rust symbol and all its uses. For a module, it also moves the file |
+| `rename(name)` | Renames a symbol and all its uses. For a Rust module, it also moves the file |
 
 `rename` works on a symbol or on its name in the text, for example a field:
 
@@ -122,7 +122,7 @@ file("src/old.rs") | delete
 | `lines(a, b)` | These lines of a file. For output only, because line numbers move |
 | `outline` | The symbols with signatures and lines |
 | `count` | The number of places and files |
-| `context`, `context("all")` | For up to 8 Rust symbols: the code, the types and the functions that it uses, its uses, and the tests that reach it. A match stands for the symbol around it |
+| `context`, `context("all")` | For up to 8 symbols: the code, the types and the functions that it uses, its uses, and the tests that reach it. A match stands for the symbol around it |
 | `test` | Runs the tests that reach the selected symbols |
 | `peek`, `peek(value, ...)` | Values of the code while its tests run |
 | `eval(code, ...)` | The value of new code that runs in the module of the selection |
@@ -197,7 +197,11 @@ test("size")
 - `test` alone cannot find the tests that reach C++ code. Name the tests of `ctest`, one in each statement, or use `test("all")`. This also builds the project.
 - If a function has a declaration and one definition, `sym` selects the definition. For the declaration, use the path of the header: `sym("src/store.h::Store::load")`.
 - Overloads have one name. Select one with a part of its first line: `find("add(float a) {", "src/store.cpp") | up`.
-- `context`, `refs`, `rename`, `map`, and `peek` do not know the links of C++ code.
+- `rename`, `refs`, `context`, and `map` use `clangd`, which is a part of LLVM and of Xcode. They need `compile_commands.json` too.
+- `context` shows the declaration in the header together with the code. It does not know the tests.
+- The first use in a project reads all files, which can take a minute. Later, only what changed is new. After a change of a header, these are all files that include it.
+- `rename` can follow other changes in a script. `refs`, `context`, and `map` cannot, because `clangd` reads the files on the disk: use a new script.
+- `peek` and `eval` do not work.
 
 ## Peek
 

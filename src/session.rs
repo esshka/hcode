@@ -21,8 +21,8 @@ use crate::memory::Memory;
 use crate::overlay::Overlay;
 use crate::peek::{Probes, insert};
 use crate::report::{changes, difference, render};
-use crate::rust::Rust;
 use crate::script::{Item, Output, Source, Step, parse};
+use crate::servers::Servers;
 use crate::syntax::Pos;
 use crate::testing::{Plan, name_of};
 use crate::verify::Verify;
@@ -70,7 +70,7 @@ pub struct Session {
     ws: Workspace,
     roots: Vec<PathBuf>,
     no_exec: bool,
-    rust: Rust,
+    servers: Servers,
     memory: Memory,
 }
 
@@ -99,7 +99,7 @@ impl Session {
             ws,
             roots: all,
             no_exec,
-            rust: Rust::new(no_exec),
+            servers: Servers::new(no_exec),
             memory: Memory::default(),
         })
     }
@@ -117,7 +117,7 @@ impl Session {
         }
         let mut env = Env {
             overlay: &mut overlay,
-            rust: &mut self.rust,
+            servers: &mut self.servers,
             commands: &commands,
             memory: &self.memory,
         };
@@ -161,7 +161,7 @@ impl Session {
         let show = |p: &Path| crate::overlay::show(&self.ws, p);
         let mut env = Env {
             overlay: &mut overlay,
-            rust: &mut self.rust,
+            servers: &mut self.servers,
             commands: &commands,
             memory: &self.memory,
         };
@@ -298,7 +298,7 @@ impl Session {
     fn verify(&mut self, p: &RunParams) -> Verify<'_> {
         Verify {
             ws: &self.ws,
-            rust: &mut self.rust,
+            servers: &mut self.servers,
             no_exec: self.no_exec,
             mode: p.check,
             limit: Duration::from_secs(p.timeout.unwrap_or(DEFAULT_TIMEOUT)),
@@ -307,7 +307,8 @@ impl Session {
     pub fn undo(&mut self, n: usize) -> Result<String, Failure> {
         self.memory.call += 1;
         let back = self.memory.history.undo(&self.ws, n)?;
-        self.rust.wrote(back.files.iter().map(|f| f.path.clone()));
+        self.servers
+            .wrote(back.files.iter().map(|f| f.path.clone()));
         self.memory.wrote(&back);
         let show = |p: &Path| crate::overlay::show(&self.ws, p);
         let mut rows = vec!["undone".to_string()];

@@ -21,7 +21,7 @@ script text ──parse──> statements ──exec──> overlay (old and new
 | `src/select.rs` | Sources and selection steps | Reads through the overlay |
 | `src/change.rs` | Change steps, the line difference, and the syntax check | No |
 | `src/exec.rs` | Runs the statements over the overlay | No direct I/O |
-| `src/links.rs` | What symbols are, who uses them, and which tests reach them | Through `rust.rs` |
+| `src/links.rs` | What symbols are, who uses them, and which tests reach them | Through `servers.rs` |
 | `src/memory.rs` | All that the session knows from earlier calls: shown code, history, focus, test results | No |
 | `src/map.rs` | The map of the symbols in focus | Through `links.rs` |
 | `src/format.rs` | Keeps formatted Rust files formatted | Starts `rustfmt` |
@@ -29,13 +29,14 @@ script text ──parse──> statements ──exec──> overlay (old and new
 | `src/testing.rs` | `cargo test` for some tests, and its result | Yes |
 | `src/cpp.rs` | C++: who includes a file, the compiler check, and `ctest` | Yes |
 | `src/verify.rs` | Write, check, test, and take back | Yes |
-| `src/context.rs` | The step `context`: code, types, signatures, uses, tests | Through `rust.rs` |
+| `src/context.rs` | The step `context`: code, types, signatures, uses, tests | Through `servers.rs` |
 | `src/seen.rs` | What the agent saw | No |
 | `src/peek.rs` | The probes for `peek`, the temporary tests of `eval`, and the values that they wrote | Through the overlay |
 | `src/report.rs` | The text of an answer, with its size limit | No |
 | `src/commit.rs` | Writes a transaction, takes it back, the history | Yes |
 | `src/lsp.rs` | The JSON-RPC client | Yes |
-| `src/rust.rs` | `rename`, `refs`, and definitions with `rust-analyzer` | Yes |
+| `src/servers.rs` | `rename`, `refs`, and definitions with `rust-analyzer` and `clangd` | Yes |
+| `src/clangd.rs` | The options of `clangd`, and its index without old parts | Yes |
 | `src/check.rs` | `cargo check` and the comparison of errors | Yes |
 | `src/session.rs` | One call from start to end: the only place with changing state | Yes |
 | `src/mcp.rs`, `src/main.rs` | The server and the CLI. No logic | Yes |
@@ -47,7 +48,7 @@ script text ──parse──> statements ──exec──> overlay (old and new
 
 ## Rules
 
-1. Only `src/commit.rs` writes project files.
+1. Only `src/commit.rs` writes project files. The index of `clangd` is not one.
 2. If there is doubt about a place, reject the script. A wrong change is worse than an error.
 3. In the MCP mode, stdout is for protocol messages only. Do not print from the library.
 4. The definitions of the tools have a limit of 4,000 bytes. A test measures it.
@@ -59,7 +60,7 @@ script text ──parse──> statements ──exec──> overlay (old and new
 
 1. Find what annoys you while you do real work. An idea without a real case waits.
 2. `sym("name") | context`, then one `run` with the change, its test, and `test` at the end.
-3. Run `make check`: the format, the linter, the size of the files, and all tests. The tests need `rust-analyzer`.
+3. Run `make check`: the format, the linter, the size of the files, and all tests. The tests need `rust-analyzer`, `clangd`, and `cmake`.
 4. Write in `README.md` what you learned: a new trap, or a limit that is gone.
 5. Tell the user to run `cargo install --path .` and to connect the server again with `/mcp`. Until then, you still use the old version.
 

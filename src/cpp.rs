@@ -1,12 +1,14 @@
 //! The check of C++ and its tests: the compile commands of CMake, the compiler, and `ctest`.
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use anchor_mcp::doc::Doc;
 use anchor_mcp::lang::Lang;
 use ignore::WalkBuilder;
 use regex::Regex;
@@ -17,11 +19,41 @@ use crate::commit::Transaction;
 use crate::testing::{Group, MAX_ROWS, Outcome};
 
 const DATABASE: &str = "compile_commands.json";
+pub const NO_DATABASE: &str = "there is no compile_commands.json. To make it: cmake -S . -B build -DCMAKE_EXPORT_COMPILE_COMMANDS=ON";
 
 pub fn is_cpp(path: &Path) -> bool {
     Lang::from_path(path) == Some(Lang::Cpp)
 }
 
+/// `type`, `value`, or `container`, for the declaration at these bytes.
+pub fn kind(doc: &Doc, span: &Range<usize>) -> &'static str {
+    let root = doc.parsed().map(|p| p.root());
+    let mut node = root.and_then(|r| r.descendant_for_byte_range(span.start, span.start + 1));
+    // The span can have a `;` that is not in the node.
+    while let Some(up) = node.and_then(|n| n.parent()) {
+        if up.start_byte() != span.start || up.end_byte() > span.end {
+            break;
+        }
+        node = Some(up);
+    }
+    while let Some(n) = node {
+        let ty = n.child_by_field_name("type");
+        return match n.kind() {
+            "template_declaration" => {
+                let mut cursor = n.walk();
+                node = n.named_children(&mut cursor).last();
+                continue;
+            }
+            "namespace_definition" | "linkage_specification" => "container",
+            "class_specifier" | "struct_specifier" | "union_specifier" | "enum_specifier"
+            | "alias_declaration" | "concept_definition" | "type_definition" => "type",
+            // `enum Kind { A } kind;`
+            _ if ty.is_some_and(|t| t.child_by_field_name("body").is_some()) => "type",
+            _ => "value",
+        };
+    }
+    "value"
+}
 /// The directory of the project and its database, in the places where `clangd` looks too.
 pub fn database(path: &Path) -> Option<(PathBuf, PathBuf)> {
     path.ancestors().skip(1).find_map(|d| {
@@ -77,7 +109,7 @@ pub fn units(t: &Transaction, show: impl Fn(&Path) -> String) -> Result<Units, S
         match database(&f.path) {
             Some(p) => projects.entry(p).or_default().push(&f.path),
             None => out.notes.push(format!(
-                "check: none for {}, because there is no {DATABASE}. To make it: cmake -S . -B build -DCMAKE_EXPORT_COMPILE_COMMANDS=ON",
+                "check: none for {}, because {NO_DATABASE}",
                 show(&f.path)
             )),
         }
@@ -127,27 +159,31 @@ fn commands(database: &Path) -> Result<Vec<Unit>, String> {
     units.ok_or_else(|| bad(&"an entry without a file or a command"))
 }
 
+/// The C++ files below this directory.
+pub fn sources(root: &Path) -> impl Iterator<Item = PathBuf> {
+    let files = WalkBuilder::new(root).build().filter_map(Result::ok);
+    files.map(|f| f.into_path()).filter(|p| is_cpp(p))
+}
 /// Each file of the project, with the names of the files that it includes.
-fn includes(root: &Path) -> Vec<(PathBuf, Vec<String>)> {
+pub fn includes(root: &Path) -> Vec<(PathBuf, Vec<String>)> {
     static INCLUDE: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r#"(?m)^[ \t]*#[ \t]*include[ \t]*["<]([^">\n]+)[">]"#).expect("a valid pattern")
     });
-    let files = WalkBuilder::new(root).build().filter_map(Result::ok);
-    files
-        .filter(|f| is_cpp(f.path()))
-        .filter_map(|f| {
-            let bytes = std::fs::read(f.path()).ok()?;
+    sources(root)
+        .filter_map(|path| {
+            let bytes = std::fs::read(&path).ok()?;
             let text = String::from_utf8_lossy(&bytes);
             let names = INCLUDE.captures_iter(&text);
             let names = names.map(|c| c[1].rsplit('/').next().unwrap_or_default().to_string());
-            Some((f.path().to_path_buf(), names.collect()))
+            let names = names.collect();
+            Some((path, names))
         })
         .collect()
 }
 
 /// The file and all files that include it, also through others. Only the last part of a path
 /// counts, so there can be too many files, but not too few.
-fn users(includes: &[(PathBuf, Vec<String>)], path: &Path) -> HashSet<PathBuf> {
+pub fn users(includes: &[(PathBuf, Vec<String>)], path: &Path) -> HashSet<PathBuf> {
     let name = |p: &Path| p.file_name().map(|n| n.to_string_lossy().into_owned());
     let mut out = HashSet::from([path.to_path_buf()]);
     let mut queue: Vec<String> = name(path).into_iter().collect();
@@ -197,7 +233,7 @@ pub fn check(units: &Units, limit: Duration) -> Result<(Vec<CompileError>, Units
 }
 
 /// Half of the processors, because a compiler needs much memory.
-fn jobs() -> usize {
+pub fn jobs() -> usize {
     std::thread::available_parallelism().map_or(2, |n| n.get().div_ceil(2))
 }
 

@@ -7,7 +7,7 @@ use anchor_mcp::doc::Doc;
 use anchor_mcp::lang::Lang;
 use regex::Regex;
 
-use crate::change::{edit, inner_lines, lines_of, splice};
+use crate::change::{edit, inner_lines, is_rust, lines_of, splice};
 use crate::commands::{Commands, store};
 use crate::context::context;
 use crate::cpp::is_cpp;
@@ -17,10 +17,10 @@ use crate::memory::{Focus, Memory};
 use crate::overlay::Overlay;
 use crate::peek::Peek;
 use crate::report::Output;
-use crate::rust::Rust;
 use crate::script::{Change, Item, Output as Out, Source, Statement, Step, Tests};
 use crate::seen::{Seen, Shown};
 use crate::select::{Kind, Place, Selection, home, narrow, place_of, source, text_of};
+use crate::servers::Servers;
 use crate::testing::Plan;
 
 const MAX_PEEKS: usize = 10;
@@ -59,7 +59,7 @@ impl From<String> for Fault {
 /// What a script works with. Only the overlay changes.
 pub struct Env<'a, 'w> {
     pub overlay: &'a mut Overlay<'w>,
-    pub rust: &'a mut Rust,
+    pub servers: &'a mut Servers,
     pub commands: &'a Commands,
     pub memory: &'a Memory,
 }
@@ -104,7 +104,7 @@ pub fn exec(script: &[Item], env: &mut Env) -> Result<Done, Fault> {
                 }
                 let text = map(
                     env.overlay,
-                    env.rust,
+                    env.servers,
                     env.memory,
                     &focus,
                     &seen,
@@ -142,15 +142,17 @@ fn plan_changes(env: &mut Env, done: &mut Done) -> Result<(), String> {
         }
     }
     let plan = done.plan.get_or_insert_default();
-    let has_cpp = env.overlay.changed().any(|(p, _)| is_cpp(p));
+    let is_all_cpp = !symbols.is_empty() && symbols.iter().all(|p| is_cpp(&p.path));
+    let has_cpp = is_all_cpp || env.overlay.changed().any(|(p, _)| is_cpp(p));
+    symbols.retain(|p| !is_cpp(&p.path));
     if has_cpp && !plan.is_all && plan.names.is_empty() {
-        return Err("`test` cannot find the tests that reach C++ code. Name them, one in each statement: test(\"name\"), or run all: test(\"all\")".into());
+        return Err(links::NO_CPP_TESTS.into());
     }
     if symbols.len() > MAX_CHANGED {
         plan.is_all = true;
         return Ok(());
     }
-    let found = links::tests(env.overlay, env.rust, &symbols)?;
+    let found = links::tests(env.overlay, env.servers, &symbols)?;
     plan.is_cut |= found.is_cut;
     plan.tests.extend(found.found);
     Ok(())
@@ -159,7 +161,7 @@ fn plan_changes(env: &mut Env, done: &mut Done) -> Result<(), String> {
 fn run(statement: &Statement, env: &mut Env, done: &mut Done) -> Result<(), Fault> {
     let Env {
         overlay,
-        rust,
+        servers,
         memory,
         ..
     } = env;
@@ -178,7 +180,7 @@ fn run(statement: &Statement, env: &mut Env, done: &mut Done) -> Result<(), Faul
         match &call.what {
             Step::Output(Out::Context(is_full)) if !selection.places.is_empty() => {
                 let places = links::targets(overlay, &selection.places).map_err(at)?;
-                let shown = context(overlay, rust, &memory.seen, &places, *is_full);
+                let shown = context(overlay, servers, &memory.seen, &places, *is_full);
                 done.outputs.extend(shown.map_err(at)?);
                 let names = places.iter().filter_map(|p| {
                     let name = links::symbol(p)?.full.clone();
@@ -190,7 +192,7 @@ fn run(statement: &Statement, env: &mut Env, done: &mut Done) -> Result<(), Faul
             }
             Step::Output(Out::Test) => {
                 let places = links::targets(overlay, &selection.places).map_err(at)?;
-                let found = links::tests(overlay, rust, &places).map_err(at)?;
+                let found = links::tests(overlay, servers, &places).map_err(at)?;
                 let plan = done.plan.get_or_insert_default();
                 plan.is_cut |= found.is_cut;
                 plan.tests.extend(found.found);
@@ -202,9 +204,12 @@ fn run(statement: &Statement, env: &mut Env, done: &mut Done) -> Result<(), Faul
                     let what = format!("`peek` needs 1 to {MAX_PEEKS} places, found {n}");
                     return Err(at(what).into());
                 }
+                if selection.places.iter().any(|p| !is_rust(&p.path)) {
+                    return Err(at("`peek` is for Rust only".into()).into());
+                }
                 let symbols = links::targets(overlay, &selection.places).map_err(at)?;
                 done.near
-                    .extend(links::tests(overlay, rust, &symbols).map_err(at)?.found);
+                    .extend(links::tests(overlay, servers, &symbols).map_err(at)?.found);
                 done.peeks.extend(selection.places.iter().map(|p| Peek {
                     place: p.clone(),
                     values: values.clone(),
@@ -226,7 +231,14 @@ fn run(statement: &Statement, env: &mut Env, done: &mut Done) -> Result<(), Faul
                 return Ok(());
             }
             Step::Change(change) => {
-                let made = apply(overlay, rust, &memory.seen, &selection, change, &call.name);
+                let made = apply(
+                    overlay,
+                    servers,
+                    &memory.seen,
+                    &selection,
+                    change,
+                    &call.name,
+                );
                 let notes = made.map_err(|f| Fault {
                     text: at(f.text),
                     ..f
@@ -236,7 +248,7 @@ fn run(statement: &Statement, env: &mut Env, done: &mut Done) -> Result<(), Faul
             }
             Step::Refs => {
                 let place = only(overlay, &selection, "refs").map_err(at)?;
-                let places = rust.refs(overlay, &place).map_err(at)?;
+                let places = servers.refs(overlay, &place).map_err(at)?;
                 selection = Selection {
                     places,
                     many: false,
@@ -274,7 +286,7 @@ fn by_file(places: &[Place]) -> BTreeMap<&PathBuf, Vec<&Place>> {
 
 fn apply(
     overlay: &mut Overlay,
-    rust: &mut Rust,
+    servers: &mut Servers,
     seen: &Seen,
     selection: &Selection,
     change: &Change,
@@ -282,7 +294,7 @@ fn apply(
 ) -> Result<Vec<String>, Fault> {
     if let Change::Rename(new) = change {
         let place = only(overlay, selection, name)?;
-        return Ok(rename(overlay, rust, &place, new)?);
+        return Ok(rename(overlay, servers, &place, new)?);
     }
     let count = selection.places.len();
     if count > 1 && !selection.many {
@@ -375,11 +387,11 @@ fn known(
 
 fn rename(
     overlay: &mut Overlay,
-    rust: &mut Rust,
+    servers: &mut Servers,
     place: &Place,
     new: &str,
 ) -> Result<Vec<String>, String> {
-    let made = rust.rename(overlay, place, new)?;
+    let made = servers.rename(overlay, place, new)?;
     for (path, parts) in made.edits {
         let doc = overlay.doc(&path)?;
         overlay.put(&path, splice(&doc, &path, parts)?)?;

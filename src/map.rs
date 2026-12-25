@@ -5,13 +5,13 @@ use std::collections::HashSet;
 
 use anchor_mcp::doc::Doc;
 
-use crate::change::is_rust;
-use crate::links::{Key, declaration, is_test, key, symbol, tests};
+use crate::cpp::is_cpp;
+use crate::links::{Key, declaration, has_links, is_other_half, is_test, key, symbol, tests};
 use crate::memory::{Focus, Memory, TestState};
 use crate::overlay::Overlay;
-use crate::rust::Rust;
 use crate::seen::{Seen, sums};
 use crate::select::{Place, around, place_of};
+use crate::servers::Servers;
 use crate::testing::name_of;
 
 const MAX_NAMES: usize = 12;
@@ -27,7 +27,7 @@ fn joined(mut names: Vec<String>, separator: &str) -> String {
 
 struct Map<'a, 'w> {
     overlay: &'a mut Overlay<'w>,
-    rust: &'a mut Rust,
+    servers: &'a mut Servers,
     memory: &'a Memory,
     /// With the code that this script showed.
     seen: &'a Seen,
@@ -37,7 +37,7 @@ struct Map<'a, 'w> {
 /// One part for each focus, the newest first.
 pub fn map(
     overlay: &mut Overlay,
-    rust: &mut Rust,
+    servers: &mut Servers,
     memory: &Memory,
     focus: &[Focus],
     seen: &Seen,
@@ -50,7 +50,7 @@ pub fn map(
     }
     let mut map = Map {
         overlay,
-        rust,
+        servers,
         memory,
         seen,
         signatures,
@@ -94,7 +94,15 @@ impl Map<'_, '_> {
         };
         let lines = format!("{}-{}", s.start + 1, s.end);
         let mut out = vec![format!("{}  {show}:{lines}  {state}", f.name)];
-        if !is_rust(&f.path) {
+        if !has_links(&f.path) {
+            return Ok(out);
+        }
+        let all = doc.parsed().map_or(&[][..], |p| &p.symbols);
+        let same = all.iter().filter(|s| s.full_name() == f.name).count();
+        if is_cpp(&f.path) && same > 1 {
+            out.push(format!(
+                "  no links: {same} functions in this file have this name"
+            ));
             return Ok(out);
         }
         match self.links(&place, changed) {
@@ -108,20 +116,24 @@ impl Map<'_, '_> {
         let own = key(place);
         let mut known: HashSet<Key> = HashSet::from([own.clone()]);
         let (mut calls, mut types) = (Vec::new(), Vec::new());
-        for p in self.rust.definitions(self.overlay, place)? {
+        for p in self.servers.definitions(self.overlay, place)? {
             let doc = self.overlay.doc(&p.path)?;
-            let kind = symbol(&p).map(|s| declaration(&doc, s).0);
-            if kind == Some("container") || !known.insert(key(&p)) {
+            let Some((kind, head)) = symbol(&p).map(|s| declaration(&doc, s)) else {
+                continue;
+            };
+            let is_field = is_cpp(&p.path) && kind == "value" && !head.contains('(');
+            if kind == "container" || is_field || is_other_half(place, &p) || !known.insert(key(&p))
+            {
                 continue;
             }
             match kind {
-                Some("type") => types.push(self.name(&p, None)?),
+                "type" => types.push(self.name(&p, None)?),
                 _ => calls.push(self.name(&p, None)?),
             }
         }
         let mut users = Vec::new();
         let mut known: HashSet<Key> = HashSet::from([own]);
-        for u in self.rust.refs(self.overlay, place)? {
+        for u in self.servers.refs(self.overlay, place)? {
             let doc = self.overlay.doc(&u.path)?;
             let Some(p) = around(&u.path, &doc, doc.line_at(u.span.start)) else {
                 continue;
@@ -184,7 +196,10 @@ impl Map<'_, '_> {
     }
 
     fn tests(&mut self, place: &Place) -> Result<String, String> {
-        let found = tests(self.overlay, self.rust, std::slice::from_ref(place))?.found;
+        if is_cpp(&place.path) {
+            return Ok("  tests: not known for C++".into());
+        }
+        let found = tests(self.overlay, self.servers, std::slice::from_ref(place))?.found;
         if found.is_empty() {
             return Ok("  tests: none reach it".into());
         }

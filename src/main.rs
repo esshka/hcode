@@ -22,7 +22,7 @@ struct Script {
     /// Maximum tokens of the answer
     #[arg(long)]
     budget: Option<usize>,
-    /// Never start cargo or rust-analyzer, which run code of the project
+    /// Never start cargo or a language server, which can run code of the project
     #[arg(long)]
     no_exec: bool,
 }
@@ -55,7 +55,7 @@ enum Command {
         /// Directory that the server can open (default: the working directory). Repeatable
         #[arg(long)]
         root: Vec<PathBuf>,
-        /// Never start cargo or rust-analyzer, which run code of the project
+        /// Never start cargo or a language server, which can run code of the project
         #[arg(long)]
         no_exec: bool,
     },
