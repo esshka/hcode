@@ -10,6 +10,7 @@ use regex::Regex;
 
 use crate::change::is_rust;
 use crate::overlay::Overlay;
+use crate::par;
 use crate::report::Output;
 
 pub struct Formatted {
@@ -59,22 +60,28 @@ pub fn format(overlay: &mut Overlay) -> Result<Vec<Formatted>, String> {
         .filter_map(|f| {
             // A file that moved is not new.
             let source = f.from.unwrap_or_else(|| f.path.clone());
-            Some((f.path, source, f.new?.doc.raw()))
+            let old = overlay.before(&source).map(|d| d.raw());
+            Some((edition(&f.path)?, f.path, old, f.new?.doc.raw()))
         })
         .collect();
+    let texts = changed.iter().flat_map(|(edition, path, old, new)| {
+        let new = Some((new, path, edition));
+        [old.as_ref().map(|old| (old, path, edition)), new]
+    });
+    let texts: Vec<_> = texts.collect();
+    let results = par::map(&texts, 1, |text| {
+        text.map(|(text, path, edition)| rustfmt(text, path, edition))
+    });
+    let mut results = results.into_iter().map(Option::transpose);
     let mut out = Vec::new();
-    for (path, source, new) in changed {
-        let Some(edition) = edition(&path) else {
-            continue;
-        };
-        let old = overlay.before(&source).map(|d| d.raw());
-        if let Some(old) = old
-            && rustfmt(&old, &path, &edition)?.as_ref() != Some(&old)
-        {
+    for (_, path, old, new) in changed {
+        let mut next = || results.next().unwrap_or(Ok(None));
+        let (before, after) = (next()?.flatten(), next()?.flatten());
+        if old.is_some() && before != old {
             continue;
         }
         // Without a result, the text has a syntax error, and its own check gives the reason.
-        if let Some(text) = rustfmt(&new, &path, &edition)?
+        if let Some(text) = after
             && text != new
         {
             let before = overlay.doc(&path)?;

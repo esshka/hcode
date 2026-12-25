@@ -115,6 +115,20 @@ fn a_session() {
     assert_eq!(bed.text("src/lib.rs"), old);
 }
 
+/// `rust-analyzer` starts with the first call, so it can read the files before or after a change.
+#[test]
+fn the_early_server_sees_the_first_change() {
+    let bed = project();
+    let mut client = Client::new(&bed);
+    client.start();
+    let more = "file(\"src/lib.rs\") | after(\"\\npub fn three() -> u8 {\\n    one()\\n}\\n\")";
+    let (ok, out) = client.call("run", json!({"script": more, "check": "off"}));
+    assert!(ok, "{out}");
+    let (ok, out) = client.call("look", json!({"script": "sym(\"one\") | refs"}));
+    assert!(ok, "{out}");
+    has(&out, &["two", "three"]);
+}
+
 #[test]
 fn the_definitions_are_small() {
     let bed = Bed::new(&[]);

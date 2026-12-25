@@ -132,23 +132,23 @@ impl Verify<'_> {
         tests: &[String],
     ) -> Result<Vec<String>, Failure> {
         self.write(t)?;
-        let rows = self.peek_cpp_rows(t, probes, run, tests);
+        let target = run.program.as_ref().map(|p| &*p.name);
+        let rows = cpp::with_build(&run.build, target, self.limit, |made| {
+            made.map_err(|e| self.cpp_errors(t, target.is_some()).unwrap_or(e))?;
+            self.peek_cpp_rows(probes, run, tests)
+        });
         self.take_back(t)?;
         rows.map_err(Failure::Rejected)
     }
 
     fn peek_cpp_rows(
         &self,
-        t: &Transaction,
         probes: &Probes,
         run: &Run,
         tests: &[String],
     ) -> Result<Vec<String>, String> {
         let build = &run.build;
         let program = run.program.as_ref();
-        let target = program.map(|p| &*p.name);
-        cpp::make(build, target, self.limit)
-            .map_err(|e| self.cpp_errors(t, program.is_some()).unwrap_or(e))?;
         let mut out = Vec::new();
         let values =
             || tempfile::NamedTempFile::new().map_err(|e| format!("no file for `peek`: {e}"));
@@ -231,44 +231,58 @@ impl Verify<'_> {
             roots.extend(workspace_of(&here));
             builds.extend(cpp::build_of(&here));
         }
-        let groups = by_workspace(plan, &roots, &builds);
+        let mut groups = by_workspace(plan, &roots, &builds);
         if groups.is_empty() {
             let what = "test: NOTHING RAN, because there is no Cargo project and no CMake build with compile_commands.json";
             return Ok((vec![what.into()], Outcome::default()));
         }
         let is_strict = self.mode == Mode::Strict && !t.files.is_empty();
-        let mut result = Outcome::default();
-        for (root, group) in &groups {
-            match test(root, group, self.limit) {
-                Ok(o) => result.add(o),
-                Err(e) if is_strict => {
-                    self.take_back(t)?;
-                    return Err(Failure::Rejected(format!("{e}\n{OTHER_MODES}")));
-                }
-                Err(e) => return Ok((vec![format!("test: not complete: {e}")], result)),
-            }
-        }
+        // One broken test is sufficient to take the script back, so the other programs can wait.
+        let mut is_quick = is_strict && (groups.len() > 1 || groups.values().any(Group::has_more));
         let mut rows = Vec::new();
-        if !result.failed.is_empty() && is_strict {
+        let result = loop {
+            let mut result = Outcome::default();
+            for (root, group) in &mut groups {
+                group.is_quick = is_quick;
+                match test(root, group, self.limit) {
+                    Ok(o) => result.add(o),
+                    Err(e) if is_strict => {
+                        self.take_back(t)?;
+                        return Err(Failure::Rejected(format!("{e}\n{OTHER_MODES}")));
+                    }
+                    Err(e) => return Ok((vec![format!("test: not complete: {e}")], result)),
+                }
+                if is_quick && !result.failed.is_empty() {
+                    break;
+                }
+            }
+            if result.failed.is_empty() || !is_strict {
+                break result;
+            }
             self.take_back(t)?;
-            let old = self.old_failures(groups, &result)?;
-            let new: Vec<_> = result
-                .failed
-                .iter()
-                .filter(|(n, _)| !old.contains(*n))
-                .collect();
+            let old = self.old_failures(&groups, &result)?;
+            let failed = result.failed.iter();
+            let new: Vec<_> = failed.filter(|(n, _)| !old.contains(*n)).collect();
             if !new.is_empty() {
                 let title = format!("the script breaks {} tests", new.len());
-                let text = failures(title, new.into_iter()).join("\n");
+                let mut rows = failures(title, new.into_iter());
+                if is_quick {
+                    rows.push("There can be more: the next test programs did not run".into());
+                }
+                let text = rows.join("\n");
                 return Err(Failure::Rejected(format!("{text}\n{OTHER_MODES}")));
             }
             self.write(t)?;
-            let names: Vec<_> = result.failed.keys().cloned().collect();
-            let (n, names) = (names.len(), names.join(", "));
-            rows.push(format!(
-                "test: {n} tests failed before this script too: {names}"
-            ));
-        } else if !result.failed.is_empty() {
+            if !std::mem::take(&mut is_quick) {
+                let names: Vec<_> = result.failed.keys().cloned().collect();
+                let (n, names) = (names.len(), names.join(", "));
+                rows.push(format!(
+                    "test: {n} tests failed before this script too: {names}"
+                ));
+                break result;
+            }
+        };
+        if !result.failed.is_empty() && !is_strict {
             let title = format!("test: {} FAILED", result.failed.len());
             rows.extend(failures(title, result.failed.iter()));
         }
@@ -298,13 +312,17 @@ impl Verify<'_> {
     /// The tests of this result that fail with the old files too.
     fn old_failures(
         &mut self,
-        groups: BTreeMap<PathBuf, Group>,
+        groups: &BTreeMap<PathBuf, Group>,
         result: &Outcome,
     ) -> Result<BTreeSet<String>, Failure> {
         let mut old = BTreeSet::new();
         for (root, group) in groups {
-            let names = result.failed.keys().cloned().collect();
-            let before = test(&root, &Group { names, ..group }, self.limit)
+            let group = Group {
+                names: result.failed.keys().cloned().collect(),
+                is_quick: false,
+                ..group.clone()
+            };
+            let before = test(root, &group, self.limit)
                 .map_err(|e| Failure::Rejected(format!("the tests of the old code: {e}")))?;
             old.extend(before.failed.into_keys());
         }

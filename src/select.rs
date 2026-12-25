@@ -13,6 +13,7 @@ use regex::Regex;
 use crate::change::{is_rust, lines_of};
 use crate::cpp::is_cpp;
 use crate::overlay::{Located, Overlay};
+use crate::par;
 use crate::script::{Source, Step};
 
 #[derive(Debug, Clone, PartialEq)]
@@ -147,6 +148,7 @@ fn symbol(overlay: &mut Overlay, query: &str) -> Result<Place, String> {
     let last = last.rsplit(|c| !word(c)).next().unwrap_or_default();
     let files = overlay.having(None, None, |t| t.contains(last))?;
     let mut found = Vec::new();
+    parse_all(&files);
     for (path, doc) in &files {
         let all = doc.parsed().map_or(&[][..], |p| &p.symbols);
         let all = all.iter().filter(|s| s.matches(query).is_some());
@@ -171,6 +173,7 @@ fn symbol(overlay: &mut Overlay, query: &str) -> Result<Place, String> {
         1 => Ok(found.remove(0)),
         0 => {
             let all = overlay.having(None, None, |_| true)?;
+            parse_all(&all);
             let near = similar_names(&all, query);
             Err(format!("no symbol `{query}`{near}"))
         }
@@ -190,6 +193,11 @@ fn symbol(overlay: &mut Overlay, query: &str) -> Result<Place, String> {
             ))
         }
     }
+}
+
+/// Each `Doc` keeps its symbols, so the next question about them is free.
+fn parse_all(files: &[(PathBuf, Arc<Doc>)]) {
+    par::map(files, 8, |(_, doc)| doc.parsed().is_some());
 }
 
 /// A C++ function has a declaration too, often in a header. The one place with the code is the

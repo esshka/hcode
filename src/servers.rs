@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, HashSet};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
+use std::thread::JoinHandle;
 use std::time::Duration;
 
 use anchor_mcp::doc::Doc;
@@ -33,6 +34,9 @@ struct Running {
 pub struct Servers {
     is_off: bool,
     rust: Option<Running>,
+    /// `rust-analyzer` for the project with this root, which possibly is not ready.
+    early: Option<(PathBuf, JoinHandle<Result<Client, String>>)>,
+    is_warm: bool,
     cpp: Option<Running>,
     /// Files that `hcode` wrote after the last request, for `rust-analyzer`.
     written: Vec<PathBuf>,
@@ -50,13 +54,26 @@ impl Servers {
         Servers {
             is_off,
             rust: None,
+            early: None,
+            is_warm: false,
             cpp: None,
             written: Vec::new(),
         }
     }
 
+    /// Starts `rust-analyzer` one time, because it reads a project for seconds.
+    pub fn warm(&mut self, cwd: &Path) {
+        if self.is_off || std::mem::replace(&mut self.is_warm, true) {
+            return;
+        }
+        self.early = workspace_of(&cwd.join("any")).map(|root| {
+            let at = root.clone();
+            (root, std::thread::spawn(move || start_rust(&at)))
+        });
+    }
+
     pub fn wrote(&mut self, paths: impl Iterator<Item = PathBuf>) {
-        if self.rust.is_some() {
+        if self.rust.is_some() || self.early.is_some() {
             self.written.extend(paths);
         }
     }
@@ -225,22 +242,20 @@ impl Servers {
             .ok_or_else(|| format!("{}: not in a Cargo project", overlay.show(path)))?;
         if self.rust.as_ref().is_none_or(|s| s.root != root) {
             self.rust = None;
-            let program = Program {
-                name: "rust-analyzer",
-                args: Vec::new(),
-                language: "rust",
-                needs_file: false,
+            let early = self.early.take().filter(|(r, _)| *r == root);
+            if early.is_none() {
+                self.written.clear();
+            }
+            let client = match early.map(|(_, start)| start.join()) {
+                Some(Ok(client)) => client?,
+                _ => start_rust(&root)?,
             };
-            let client = Client::start(&program, &root, LIMIT).map_err(|e| {
-                format!("{e}. To install the server: rustup component add rust-analyzer")
-            })?;
             self.rust = Some(Running {
                 root,
                 client,
                 files: Files::new(),
                 build: None,
             });
-            self.written.clear();
         }
         let written = std::mem::take(&mut self.written);
         let server = self.rust.as_mut().ok_or("no language server")?;
@@ -346,6 +361,17 @@ impl Servers {
         }
         Err("rust-analyzer gives a different answer each time: try again".into())
     }
+}
+
+fn start_rust(root: &Path) -> Result<Client, String> {
+    let program = Program {
+        name: "rust-analyzer",
+        args: Vec::new(),
+        language: "rust",
+        needs_file: false,
+    };
+    Client::start(&program, root, LIMIT)
+        .map_err(|e| format!("{e}. To install the server: rustup component add rust-analyzer"))
 }
 
 /// The server must know each text that is different from its own.

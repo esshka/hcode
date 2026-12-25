@@ -105,6 +105,10 @@ impl Session {
         })
     }
 
+    /// For a session with more than one call: the next one can need the language server.
+    pub fn warm(&mut self) {
+        self.servers.warm(&self.ws.cwd);
+    }
     pub fn look(&mut self, p: &LookParams) -> Result<String, String> {
         self.memory.call += 1;
         let mut overlay = Overlay::new(&self.ws, &self.roots)?;

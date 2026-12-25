@@ -112,6 +112,76 @@ fn a_new_test_in_the_same_script_runs() {
     );
 }
 
+/// `a` compiles only with a feature that `b` turns on, and has a test. The tests of `b` are broken.
+fn two_packages() -> Bed {
+    let manifest = |name: &str, more: &str| {
+        format!("[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2024\"\n{more}")
+    };
+    let a = "#[cfg(not(feature = \"on\"))]\ncompile_error!(\"needs `on`\");\n\npub fn one() -> u8 {\n    1\n}\n\n#[test]\nfn test_one() {\n    assert_eq!(one(), 1);\n}\n";
+    let bed = Bed::new(&[
+        (
+            "Cargo.toml",
+            "[workspace]\nresolver = \"3\"\nmembers = [\"a\", \"b\"]\n",
+        ),
+        ("a/src/lib.rs", a),
+        (
+            "b/src/lib.rs",
+            "pub fn two() -> u8 {\n    a::one() + 1\n}\n",
+        ),
+        (
+            "b/tests/first.rs",
+            "#[test]\nfn test_two() {\n    assert_eq!(b::two(), 2);\n}\n",
+        ),
+        (
+            "b/tests/second.rs",
+            "#[test]\nfn test_three() {\n    assert_eq!(b::two(), 2);\n}\n",
+        ),
+    ]);
+    bed.write("a/Cargo.toml", &manifest("a", "[features]\non = []\n"));
+    let on = "[dependencies]\na = { path = \"../a\", features = [\"on\"] }\n";
+    bed.write("b/Cargo.toml", &manifest("b", on));
+    bed.write(".gitignore", "/target\n");
+    bed
+}
+
+#[test]
+fn a_package_that_needs_the_others_is_tested_with_them() {
+    let mut bed = two_packages();
+    let out = bed.good("sym(\"test_one\") | test");
+    has(&out, &["test: 1 passed"]);
+}
+
+#[test]
+fn the_first_broken_program_takes_the_script_back() {
+    let mut bed = two_packages();
+    let script = "sym(\"two\") | body | replace(\"a::one() + 2\")\ntest";
+    let e = reason(bed.run_as(script, Mode::Strict));
+    has(
+        &e,
+        &["breaks 1 tests", "FAILED test_two", "There can be more"],
+    );
+    // An old failure in the first program does not hide the second one.
+    bed.write(
+        "b/tests/first.rs",
+        "#[test]\nfn test_two() {\n    assert_eq!(b::two(), 9);\n}\n",
+    );
+    let e = reason(bed.run_as(script, Mode::Strict));
+    has(&e, &["breaks 1 tests", "FAILED test_three"]);
+    assert!(
+        !e.contains("test_two") && !e.contains("There can be more"),
+        "{e}"
+    );
+    let good = "sym(\"two\") | body | replace(\"1 + a::one()\")\ntest";
+    let out = bed.run_as(good, Mode::Strict).unwrap();
+    has(
+        &out,
+        &[
+            "1 tests failed before this script too: test_two",
+            "test: 1 passed",
+        ],
+    );
+}
+
 #[test]
 fn tests_that_start_the_program_count() {
     let main = "\

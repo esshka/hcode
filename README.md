@@ -106,11 +106,12 @@ The editor itself is yours too. If something in it slows you down, tell the user
 - In C++, `eval` needs a program with its own `main`, so it does not work with the `main` of GoogleTest. It does not see private members. With `gcc`, `peek` and `eval` show only the name of a struct.
 - On Windows, nothing of C++ but symbols and text changes is tested. The check needs `sh`, and a generator that makes `compile_commands.json`: Ninja does, Visual Studio does not.
 - The grammar of C++ has false errors for some correct code, such as `return void((a = 1, b))`. So the compiler decides, and not the syntax check.
-- `make` on macOS compares full seconds. After a build, `test` waits for the next second. Without this, a script that was taken back left the old program there, and its test failed for the old code too.
+- `make` on macOS compares full seconds. After a build with `make`, `test` waits for the next second. Ninja does not need this. Without it, a script that was taken back left the old program there, and its test failed for the old code too.
 - `rename` does not change comments, documents, or code behind an inactive `cfg`. The answer lists where the old word stays.
 - `refs` and `context` leave out files that a deny rule blocks, and do not say so.
 - `eval` is not a live program: it compiles the crate each time, and keeps nothing between two calls. It does not work in `examples`, `benches`, and `build.rs`.
-- A broken test runs again with the old code, so a failure takes twice the time.
+- A broken test runs again with the old code. To save time, `strict` stops at the first test program with a failure, so its list of broken tests can be too short.
+- `test` builds only the packages that have the tests. If they do not compile alone, because a different package turns on a feature, it builds the workspace.
 - The check needs the new files on the disk. Other programs can see them for that time. If the server is killed then, the new files stay.
 - Cargo can change `Cargo.lock` during a check, and `undo` does not take that back. `undo` also leaves empty directories.
 - The map, the history, and the test results end with the server. Agents that share a server share them.
@@ -132,7 +133,7 @@ The plugin has the server and a short reminder at the start of each session. The
 
 For Codex: `codex mcp add hcode -- hcode mcp`. For others: the command `hcode` with the argument `mcp`. For more directories: `hcode mcp --root . --root ../other`.
 
-**It runs code of the project.** `cargo check` and `rust-analyzer` start build scripts and macros, the check of C++ starts the commands in `compile_commands.json`, and `test` starts builds and tests. `rust-analyzer` or `clangd` starts at the first `rename`, `refs`, `context`, or `map`, also in `look`. For a project that you do not trust, use `hcode mcp --no-exec`. Then these functions are off.
+**It runs code of the project.** `cargo check` and `rust-analyzer` start build scripts and macros, the check of C++ starts the commands in `compile_commands.json`, and `test` starts builds and tests. In a Cargo project, `rust-analyzer` starts at the first call of a session, also with `look`, because it reads a project for seconds. `clangd` starts at the first `rename`, `refs`, `context`, or `map`. For a project that you do not trust, use `hcode mcp --no-exec`. Then these functions are off.
 
 **It stays in its place.** The server opens files only below its start directory. It obeys the `Read` and `Edit` deny rules of Claude Code, and does not write in `.git` or in the Claude settings. Without a deny rule, it can read `.env`.
 

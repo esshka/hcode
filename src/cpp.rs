@@ -330,22 +330,36 @@ fn is_library(path: &Path) -> bool {
 
 /// Builds all targets, and runs these tests, or all if there are no names.
 pub fn test(build: &Path, group: &Group, limit: Duration) -> Result<Outcome, String> {
-    make(build, None, limit)?;
-    ctest(build, &group.names, None, limit)
+    with_build(build, None, limit, |made| {
+        made?;
+        ctest(build, &group.names, None, limit)
+    })
 }
 
-/// Builds one target, or all.
-pub fn make(build: &Path, target: Option<&str>, limit: Duration) -> Result<(), String> {
-    let result = make_now(build, target, limit);
+/// Builds one target, or all, and works with the result.
+pub fn with_build<T>(
+    build: &Path,
+    target: Option<&str>,
+    limit: Duration,
+    work: impl FnOnce(Result<(), String>) -> T,
+) -> T {
+    let made = make(build, target, limit);
+    let end = SystemTime::now();
+    let out = work(made);
     // Old versions of `make` compare full seconds. A file that changes in the second of this
-    // build would look built, and the next tests would run the old program.
-    let now = SystemTime::now().duration_since(UNIX_EPOCH);
-    let part = now.map_or(0, |n| n.subsec_millis());
-    std::thread::sleep(Duration::from_millis(u64::from(1001 - part)));
-    result
+    // build would look built, and the next tests would run the old program. Ninja compares all.
+    let cache = std::fs::read_to_string(build.join("CMakeCache.txt")).unwrap_or_default();
+    if !cache.contains("CMAKE_GENERATOR:INTERNAL=Ninja") {
+        let part = end
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |n| n.subsec_millis());
+        let next = end + Duration::from_millis(u64::from(1001 - part));
+        std::thread::sleep(next.duration_since(SystemTime::now()).unwrap_or_default());
+    }
+    out
 }
 
-fn make_now(build: &Path, target: Option<&str>, limit: Duration) -> Result<(), String> {
+fn make(build: &Path, target: Option<&str>, limit: Duration) -> Result<(), String> {
     let mut command = Command::new("cmake");
     command
         .args(["--build", ".", "--parallel", &jobs().to_string()])

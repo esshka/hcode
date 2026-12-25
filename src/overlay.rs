@@ -8,10 +8,11 @@ use std::sync::Arc;
 use anchor_mcp::deny::Deny;
 use anchor_mcp::doc::Doc;
 use anchor_mcp::store::Workspace;
-use ignore::WalkBuilder;
 use ignore::overrides::{Override, OverrideBuilder};
+use ignore::{WalkBuilder, WalkState};
 
 use crate::commit::{FileChange, State, Transaction};
+use crate::par;
 
 struct Entry {
     old: Option<State>,
@@ -220,13 +221,16 @@ impl<'w> Overlay<'w> {
         &mut self,
         glob: Option<&str>,
         dir: Option<&Path>,
-        test: impl Fn(&str) -> bool,
+        test: impl Fn(&str) -> bool + Sync,
     ) -> Result<Vec<(PathBuf, Arc<Doc>)>, String> {
         let mut out = Vec::new();
-        for path in self.files(glob, dir)? {
-            // Read first: a `Doc` for each file of a large project costs memory.
-            let known = self.files.contains_key(&path);
-            if !known && !fs::read_to_string(&path).is_ok_and(|t| test(&t)) {
+        let files = self.files(glob, dir)?;
+        // Read first: a `Doc` for each file of a large project costs memory.
+        let fits = par::map(&files, 64, |p| {
+            self.files.contains_key(p) || fs::read_to_string(p).is_ok_and(|t| test(&t))
+        });
+        for (path, fits) in files.into_iter().zip(fits) {
+            if !fits {
                 continue;
             }
             let Ok(doc) = self.doc(&path) else { continue };
@@ -267,9 +271,20 @@ fn walk(dir: &Path, obey_git: bool) -> Vec<PathBuf> {
         .hidden(false)
         .require_git(false)
         .filter_entry(|e| e.file_name() != ".git");
-    walk.build()
-        .filter_map(Result::ok)
-        .filter(|e| e.file_type().is_some_and(|t| t.is_file()))
-        .map(|e| e.into_path())
-        .collect()
+    let (send, found) = std::sync::mpsc::channel();
+    walk.threads(0).build_parallel().run(|| {
+        let send = send.clone();
+        Box::new(move |entry| {
+            if let Ok(e) = entry
+                && e.file_type().is_some_and(|t| t.is_file())
+            {
+                let _ = send.send(e.into_path());
+            }
+            WalkState::Continue
+        })
+    });
+    drop(send);
+    let mut all: Vec<PathBuf> = found.into_iter().collect();
+    all.sort();
+    all
 }
