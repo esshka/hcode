@@ -26,7 +26,7 @@ pub struct Test {
 
 #[derive(Debug, Default)]
 pub struct Tests {
-    /// The nearest first.
+    /// First the tests that are about the code by their name, then the nearest.
     pub found: Vec<Test>,
     /// The search stopped at its limit, so there can be more.
     pub is_cut: bool,
@@ -164,7 +164,20 @@ pub fn tests(overlay: &mut Overlay, rust: &mut Rust, symbols: &[Place]) -> Resul
             queue.extend(from.map(|f| (f, level + 1)));
         }
     }
+    out.found.sort_by_key(|t| !is_about(t, symbols));
     Ok(out)
+}
+
+/// True if a test has the name of a symbol or of its file, or is in this file.
+fn is_about(test: &Test, symbols: &[Place]) -> bool {
+    let stem = |p: &Path| p.file_stem().map(|s| s.to_string_lossy().to_lowercase());
+    let words = format!("_{}_", test.full.replace("::", "_").to_lowercase());
+    let has = |w: &str| words.contains(&format!("_{}_", w.to_lowercase()));
+    symbols.iter().any(|p| {
+        let module = stem(&p.path).filter(|m| !matches!(&**m, "lib" | "main" | "mod"));
+        let by_file = module.is_some_and(|m| has(&m) || stem(&test.path) == Some(m));
+        by_file || test.path == p.path || symbol(p).is_some_and(|s| has(&s.name))
+    })
 }
 
 /// A helper file below `tests` is a part of each test program, but `rust-analyzer` finds its uses

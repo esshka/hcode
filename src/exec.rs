@@ -17,7 +17,7 @@ use crate::overlay::Overlay;
 use crate::report::Output;
 use crate::rust::Rust;
 use crate::script::{Change, Item, Output as Out, Source, Statement, Step};
-use crate::seen::Seen;
+use crate::seen::{Seen, Shown};
 use crate::select::{Kind, Place, Selection, home, narrow, place_of, source, text_of};
 use crate::testing::Plan;
 
@@ -80,12 +80,28 @@ pub fn exec(script: &[Item], env: &mut Env) -> Result<Done, Fault> {
                 let mut focus = env.memory.focus.clone();
                 focus.retain(|f| !done.focused.contains(f));
                 focus.extend(done.focused.iter().cloned());
+                // The answer has this code, but the memory does not have it yet.
+                let mut seen = env.memory.seen.clone();
+                for output in &done.outputs {
+                    if let Output::Code {
+                        path, doc, rows, ..
+                    } = output
+                    {
+                        let shown = Shown {
+                            path: path.clone(),
+                            doc: doc.clone(),
+                            rows: rows.clone(),
+                        };
+                        let now = env.overlay.doc(path).unwrap_or_else(|_| doc.clone());
+                        seen.show(&shown, &now, env.memory.call);
+                    }
+                }
                 let text = map(
                     env.overlay,
                     env.rust,
                     env.memory,
                     &focus,
-                    &done.focused,
+                    &seen,
                     *signatures,
                 );
                 done.outputs.push(Output::Text(text.map_err(at)?));

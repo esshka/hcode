@@ -284,7 +284,14 @@ impl Parser<'_> {
                 values.push(self.value(name == "match")?);
                 self.blank(true);
                 if !self.eat(',') && self.peek() != Some(')') {
-                    let what = format!("expected `,` or `)`, found {}", self.found());
+                    let is_raw = self.text[..self.at].trim_end().ends_with("\"#");
+                    let hint = match is_raw {
+                        true => {
+                            ". The raw text ended before this place: if it has `\"#` in it, use r##\"...\"##"
+                        }
+                        false => "",
+                    };
+                    let what = format!("expected `,` or `)`, found {}{hint}", self.found());
                     return Err(self.pos().error(what));
                 }
             }

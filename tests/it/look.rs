@@ -246,16 +246,14 @@ fn the_examples_of_the_documents_are_scripts() {
     let blocks: Vec<&str> = language.split("```hcode\n").skip(1).collect();
     assert!(blocks.len() >= 7);
     let readme = include_str!("../../README.md");
-    let readme = readme.split("```hcode\n").nth(1).unwrap();
+    let readme: Vec<&str> = readme.split("```hcode\n").skip(1).collect();
+    assert!(readme.len() >= 3);
     let tool = include_str!("../../docs/tool.md")
         .split_once("Example:\n")
         .unwrap()
         .1;
-    for block in blocks
-        .iter()
-        .map(|b| b.split("```").next().unwrap())
-        .chain([readme.split("```").next().unwrap(), tool])
-    {
+    let all = blocks.iter().chain(&readme);
+    for block in all.map(|b| b.split("```").next().unwrap()).chain([tool]) {
         let mut commands = hcode::commands::Commands::default();
         hcode::script::parse(block, &mut commands).unwrap_or_else(|e| panic!("{e}\n{block}"));
     }

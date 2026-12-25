@@ -105,7 +105,7 @@ pub fn context(
     let more = tests.found.len() - shown.len();
     out.push(title(match tests.found.is_empty() {
         true => "tests: found none that reach this code",
-        false => "tests that reach this code, the nearest first",
+        false => "tests that reach this code, the closest first",
     }));
     out.push(Output::Text(shown));
     if more > 0 {

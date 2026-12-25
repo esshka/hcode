@@ -1,6 +1,9 @@
 # AGENTS.md
 
-`hcode` is a headless code editor for agents: a CLI and an MCP server that run scripts in a small pipe language.
+This is the source of your own editor. You use `hcode` to change `hcode`. It is made for you, the agent, and not for people, so judge each part by one question: does it help you to work better?
+
+- Your user gave it to you and wants you to love it. If something annoys you while you use it, say so and propose the fix. That is how most of the good parts came to be.
+- Work on it with its own tools: `look`, `run`, and `undo`. A person must install a new version and connect the server again before you get it.
 
 ## Structure
 
@@ -46,6 +49,12 @@ script text ──parse──> statements ──exec──> overlay (old and new
 5. If you change a step, change `docs/language.md`, `docs/tool.md`, and the lists in `src/script.rs`.
 6. Each source file has fewer than 700 lines.
 
-## Check
+## Change it
 
-`make check` runs the format, the linter, the size of the files, and all tests. The tests need `rust-analyzer`.
+1. Find what annoys you while you do real work. An idea without a real case waits.
+2. `sym("name") | context`, then one `run` with the change, its test, and `test` at the end.
+3. Run `make check`: the format, the linter, the size of the files, and all tests. The tests need `rust-analyzer`.
+4. Write in `README.md` what you learned: a new trap, or a limit that is gone.
+5. Tell the user to run `cargo install --path .` and to connect the server again with `/mcp`. Until then, you still use the old version.
+
+Do not commit or push if the user does not ask for it.

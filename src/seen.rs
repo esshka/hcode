@@ -16,7 +16,7 @@ pub struct Shown {
     pub rows: Vec<usize>,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Seen {
     files: HashMap<PathBuf, HashMap<String, (u32, u64)>>,
 }

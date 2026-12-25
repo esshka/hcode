@@ -400,6 +400,7 @@ mod tests {
             ("sym(\"f\") show", &["line 1:10", "expected `|`"]),
             ("sym(\"f", &["line 1:5", "no end"]),
             ("sym(r#\"f\")", &["no end `\"#`"]),
+            ("sym(\"f\") | after(r#\"\"#[test]\"#)", &["use r##"]),
             ("sym(\"\\d\")", &["unknown escape", "raw text"]),
             ("sym(\"f\") | lines(5, 3)", &["1 <= a <= b"]),
             ("| show", &["expected a source"]),

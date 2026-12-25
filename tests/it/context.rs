@@ -175,3 +175,29 @@ fn blocked_files_stay_closed() {
         &["src/secret.rs: blocked"],
     );
 }
+
+#[test]
+fn tests_about_the_code_come_first() {
+    let mut bed = Bed::cargo(&[
+        (
+            "src/lib.rs",
+            "pub mod store;\npub fn go() {\n    store::load();\n}\n",
+        ),
+        ("src/store.rs", "pub fn load() {}\n"),
+        (
+            "tests/a.rs",
+            "#[test]\nfn near() {\n    t::store::load();\n}\n",
+        ),
+        ("tests/store.rs", "#[test]\nfn far() {\n    t::go();\n}\n"),
+        (
+            "tests/z.rs",
+            "#[test]\nfn go_and_load_it() {\n    t::go();\n}\n",
+        ),
+    ]);
+    let out = bed.see("sym(\"store::load\") | context");
+    let at = |name: &str| out.find(name).unwrap_or_else(|| panic!("{name}: {out}"));
+    assert!(
+        at("::far") < at("::near") && at("::go_and_load_it") < at("::near"),
+        "{out}"
+    );
+}

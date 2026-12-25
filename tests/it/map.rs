@@ -104,7 +104,12 @@ fn a_focus_follows_a_rename_and_says_if_it_is_gone() {
     // The map in the same script has the symbol already.
     has(
         &bed.see("sym(\"load\") | context\nmap"),
-        &["load  src/lib.rs"],
+        &[
+            "load  src/lib.rs:7-9  seen",
+            "calls: helper\n",
+            "types: Item\n",
+            "go (not seen)",
+        ],
     );
     bed.good(r#"sym("load") | rename("read")"#);
     has(

@@ -1,6 +1,8 @@
 # hcode-pipe
 
-A script selects code, changes it, and shows the result. All changes of a script stay, or none.
+The language of your editor. A script selects code, changes it, and shows the result. All changes of a script stay, or none.
+
+You do not need to learn all of it. `context`, `find`, `replace`, and `test` do most of the work. For the rest, ask `help("word")`.
 
 ## Structure
 

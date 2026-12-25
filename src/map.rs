@@ -10,7 +10,7 @@ use crate::links::{Key, declaration, is_test, key, symbol, tests};
 use crate::memory::{Focus, Memory, TestState};
 use crate::overlay::Overlay;
 use crate::rust::Rust;
-use crate::seen::sums;
+use crate::seen::{Seen, sums};
 use crate::select::{Place, around, place_of};
 use crate::testing::name_of;
 
@@ -29,6 +29,8 @@ struct Map<'a, 'w> {
     overlay: &'a mut Overlay<'w>,
     rust: &'a mut Rust,
     memory: &'a Memory,
+    /// With the code that this script showed.
+    seen: &'a Seen,
     signatures: bool,
 }
 
@@ -38,7 +40,7 @@ pub fn map(
     rust: &mut Rust,
     memory: &Memory,
     focus: &[Focus],
-    shown: &[Focus],
+    seen: &Seen,
     signatures: bool,
 ) -> Result<Vec<String>, String> {
     if focus.is_empty() {
@@ -50,11 +52,12 @@ pub fn map(
         overlay,
         rust,
         memory,
+        seen,
         signatures,
     };
     let mut out = Vec::new();
     for f in focus.iter().rev() {
-        out.extend(map.part(f, shown.contains(f))?);
+        out.extend(map.part(f)?);
     }
     out.push("(a name without a mark: you saw its current code)".into());
     Ok(out)
@@ -68,8 +71,7 @@ impl Map<'_, '_> {
         old != sums(doc).get(name).copied()
     }
 
-    /// `is_shown`: this script has the code in its answer.
-    fn part(&mut self, f: &Focus, is_shown: bool) -> Result<Vec<String>, String> {
+    fn part(&mut self, f: &Focus) -> Result<Vec<String>, String> {
         let show = self.overlay.show(&f.path);
         let Ok(doc) = self.overlay.doc(&f.path) else {
             return Ok(vec![format!("{}  {show}  GONE, with its file", f.name)]);
@@ -84,8 +86,7 @@ impl Map<'_, '_> {
         let place = place_of(&f.path, &doc, s);
         let changed = self.memory.changed_at(&f.path, &f.name);
         let mine = changed.is_some() || self.is_mine(&place, &doc, &f.name);
-        let mark = self.mark(&place, None)?.filter(|_| !is_shown);
-        let state = match (mine, mark) {
+        let state = match (mine, self.mark(&place, None)?) {
             (true, Some(m)) if m != "changed by you" => format!("changed by you, {m}"),
             (true, _) => "changed by you".into(),
             (false, Some(m)) => m,
@@ -172,7 +173,7 @@ impl Map<'_, '_> {
         if self.is_mine(p, &doc, &s.full) {
             return Ok(Some("changed by you".into()));
         }
-        let seen = &self.memory.seen;
+        let seen = self.seen;
         let looked = seen.call(&p.path, &s.full);
         Ok(match seen.is_current(&p.path, &doc, &s.full) {
             None => Some("not seen".into()),

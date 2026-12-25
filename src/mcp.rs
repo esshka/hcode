@@ -18,7 +18,7 @@ struct UndoParams {
 }
 
 pub const INSTRUCTIONS: &str = "\
-Read and change code with short scripts. Start with `context`, from a name or from a word of the task: \
+This is your editor: read and change code with short scripts. Start with `context`, from a name or from a word of the task: \
 `sym(\"name\") | context` or `find(\"word\", \"src/**\") | context`. For Rust, it shows the code, what it uses, and its tests. Put the full task in one `run`, and end it with `test`: all changes stay, or none. \
 Do not read a file again after a change, and do not run cargo check: `run` does it, for the tests too.";
 
