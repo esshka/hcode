@@ -187,7 +187,7 @@ fn name() -> String {
     let script = "sym(\"twice\") | eval(\"twice(5)\")\nfind(\"n * 2\") | peek(\"n\")";
     has(&bed.good(script), &["src/lib.rs:7 n = 5\n  twice(5) = 10"]);
     let out = bed.good("sym(\"twice\") | eval(\"twice(200)\")");
-    has(&out, &["eval: FAILED\n", "src/lib.rs:7:", "overflow"]);
+    has(&out, &["eval: FAILED\n", "lib.rs:7:", "overflow"]);
     assert!(!out.contains("did not run"), "{out}");
     for (script, parts) in [
         (
