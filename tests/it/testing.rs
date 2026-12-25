@@ -1,0 +1,139 @@
+//! The step `test`, on small Cargo projects.
+
+use hcode::session::{Mode, RunParams, Session};
+
+use crate::bed::{Bed, has, reason};
+
+const LIB: &str = "\
+pub fn one() -> u8 {
+    1
+}
+
+pub fn two() -> u8 {
+    2
+}
+
+pub fn alone() {}
+";
+const TESTS: &str = "\
+#[test]
+fn test_one() {
+    assert_eq!(t::one(), 1, \"one is wrong\");
+}
+
+#[test]
+fn test_two() {
+    assert_eq!(t::two(), 2);
+}
+";
+
+fn project() -> Bed {
+    Bed::cargo(&[
+        ("src/lib.rs", LIB),
+        ("tests/it/main.rs", "mod deep;\n"),
+        ("tests/it/deep.rs", TESTS),
+    ])
+}
+
+#[test]
+fn only_the_tests_that_reach_the_change() {
+    let mut bed = project();
+    let out = bed
+        .run_as(
+            "sym(\"one\") | body | replace(\"0 + 1\")\ntest",
+            Mode::Strict,
+        )
+        .unwrap();
+    has(
+        &out,
+        &[
+            "check: passed",
+            "test: 1 passed of the tests that reach this code",
+        ],
+    );
+    // `alone` has no test, and the answer does not hide it.
+    let out = bed
+        .run_as(
+            "sym(\"alone\") | body | replace(\"one();\")\ntest",
+            Mode::Strict,
+        )
+        .unwrap();
+    has(
+        &out,
+        &["test: NOTHING RAN, because no test reaches this code"],
+    );
+    has(&bed.good("test(\"all\")"), &["test: 2 passed of all tests"]);
+    has(&bed.good("sym(\"two\") | test"), &["test: 1 passed"]);
+}
+
+#[test]
+fn a_broken_test_takes_the_script_back() {
+    let mut bed = project();
+    let script = "sym(\"one\") | body | replace(\"7\")\ntest";
+    let e = reason(bed.run_as(script, Mode::Strict));
+    has(
+        &e,
+        &[
+            "breaks 1 tests",
+            "FAILED deep::test_one",
+            "one is wrong",
+            "left: 7",
+        ],
+    );
+    assert_eq!(bed.text("src/lib.rs"), LIB);
+    // Without `test`, the compiler does not see it. In the mode `report`, it stays.
+    let out = bed.run_as(script, Mode::Report).unwrap();
+    has(&out, &["test: 1 FAILED", "one is wrong"]);
+    has(&bed.text("src/lib.rs"), &["    7\n"]);
+
+    // This test failed before the next script, so it does not count.
+    let out = bed
+        .run_as("sym(\"one\") | body | replace(\"8\")\ntest", Mode::Strict)
+        .unwrap();
+    has(
+        &out,
+        &["1 tests failed before this script too: deep::test_one"],
+    );
+    has(&bed.text("src/lib.rs"), &["    8\n"]);
+    let e = reason(bed.run_as(
+        "sym(\"two\") | body | replace(\"9\")\ntest(\"all\")",
+        Mode::Strict,
+    ));
+    has(&e, &["breaks 1 tests", "deep::test_two"]);
+}
+
+#[test]
+fn a_new_test_in_the_same_script_runs() {
+    let mut bed = project();
+    let script = "file(\"src/lib.rs\") | after(r#\"\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn new() {\n        super::alone();\n    }\n}\"#)\ntest";
+    has(
+        &bed.run_as(script, Mode::Strict).unwrap(),
+        &["test: 1 passed"],
+    );
+}
+
+#[test]
+fn test_runs_code_so_look_and_no_exec_reject_it() {
+    let mut bed = project();
+    has(
+        &bed.look("test").unwrap_err(),
+        &["`test` runs code", "use `run`"],
+    );
+    has(
+        &bed.look("sym(\"one\") | test").unwrap_err(),
+        &["use `run`"],
+    );
+    let p = RunParams {
+        script: "sym(\"one\") | body | replace(\"7\")\ntest".into(),
+        dry_run: true,
+        ..RunParams::default()
+    };
+    has(
+        &bed.session.run(&p).unwrap(),
+        &["test: would run deep::test_one"],
+    );
+    let root = bed.dir.path().to_path_buf();
+    bed.session = Session::new(&root, std::slice::from_ref(&root), true).unwrap();
+    has(&bed.rejected("test(\"all\")"), &["--no-exec"]);
+    assert_eq!(bed.text("src/lib.rs"), LIB);
+}

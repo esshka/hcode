@@ -1,0 +1,187 @@
+//! How symbols belong together: what they are, who uses them, and which tests reach them.
+
+use std::collections::{HashSet, VecDeque};
+use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
+
+use anchor_mcp::doc::Doc;
+use regex::Regex;
+
+use crate::change::is_rust;
+use crate::overlay::Overlay;
+use crate::rust::Rust;
+use crate::seen::sums;
+use crate::select::{Kind, Place, Sym, around, place_of, text_of};
+
+const MAX_SYMBOLS: usize = 8;
+/// The search for tests goes from caller to caller.
+const MAX_LEVELS: usize = 12;
+const MAX_VISITS: usize = 500;
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Test {
+    pub path: PathBuf,
+    pub full: String,
+}
+
+#[derive(Debug, Default)]
+pub struct Tests {
+    /// The nearest first.
+    pub found: Vec<Test>,
+    /// The search stopped at its limit, so there can be more.
+    pub is_cut: bool,
+}
+
+pub type Key = (PathBuf, usize);
+
+pub fn key(p: &Place) -> Key {
+    match &p.kind {
+        Kind::Symbol(s) => (p.path.clone(), s.node.start),
+        _ => (p.path.clone(), p.span.start),
+    }
+}
+
+pub fn symbol(p: &Place) -> Option<&Sym> {
+    match &p.kind {
+        Kind::Symbol(s) => Some(s),
+        _ => None,
+    }
+}
+
+/// `type`, `value`, or `container`, and the signature.
+pub fn declaration(doc: &Doc, s: &Sym) -> (&'static str, String) {
+    static KIND: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"\b(fn|struct|enum|union|trait|type|mod|impl)\b").expect("a valid pattern")
+    });
+    let end = s.body.as_ref().map_or(s.node.end, |b| b.start);
+    let head = &doc.text[s.node.start..end];
+    let kind = match KIND.find(head).map(|m| m.as_str()) {
+        Some("struct" | "enum" | "union" | "trait" | "type") => "type",
+        Some("mod" | "impl") => "container",
+        _ => "value",
+    };
+    let head = head.split_whitespace().collect::<Vec<_>>().join(" ");
+    (kind, head.trim_end_matches('{').trim_end().to_string())
+}
+
+pub fn is_test(doc: &Doc, s: &Sym) -> bool {
+    static TEST: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"#\[\s*(\w+::)*(test|rstest)\b").expect("a valid pattern"));
+    TEST.is_match(&doc.text[doc.lines[s.lines.0].start..s.node.start])
+}
+
+/// The symbols of a selection. A match stands for the symbol around it.
+pub fn targets(overlay: &mut Overlay, places: &[Place]) -> Result<Vec<Place>, String> {
+    let mut all: Vec<Place> = Vec::new();
+    for p in places {
+        let doc = text_of(overlay, p)?;
+        let found = match p.kind {
+            Kind::Symbol(_) => Some(p.clone()),
+            _ => around(&p.path, &doc, doc.line_at(p.span.start)),
+        };
+        all.extend(found.filter(|f| is_rust(&f.path) && !all.iter().any(|a| key(a) == key(f))));
+    }
+    if all.is_empty() {
+        return Err("`context` needs Rust symbols, or matches in them".into());
+    }
+    let mut code = Vec::new();
+    for p in &all {
+        let doc = overlay.doc(&p.path)?;
+        let is_code =
+            symbol(p).is_some_and(|s| !is_test(&doc, s) && declaration(&doc, s).0 != "container");
+        code.extend(is_code.then(|| p.clone()));
+    }
+    // Tests and modules count only if there is nothing else.
+    let all = if code.is_empty() { all } else { code };
+    if all.len() > MAX_SYMBOLS {
+        let names = all.iter().take(30).filter_map(symbol);
+        let names: Vec<&str> = names.map(|s| s.full.as_str()).collect();
+        return Err(format!(
+            "`context` is for {MAX_SYMBOLS} symbols or fewer, found {}: {}",
+            all.len(),
+            names.join(", ")
+        ));
+    }
+    Ok(all)
+}
+
+/// The symbols of Rust files that the script changed or added, without modules and `impl` blocks.
+pub fn changed(overlay: &Overlay) -> Vec<Place> {
+    let t = overlay.transaction();
+    let mut out = Vec::new();
+    for f in t.files.iter().filter(|f| is_rust(&f.path)) {
+        let Some(new) = &f.new else { continue };
+        let source = f.from.as_ref().unwrap_or(&f.path);
+        let old = t.files.iter().find(|s| s.path == *source);
+        let old = old.and_then(|s| s.old.as_ref());
+        let old = old.map(|s| sums(&s.doc)).unwrap_or_default();
+        for s in new.doc.parsed().map_or(&[][..], |p| &p.symbols) {
+            let sum = new.doc.checksum(s.start, s.end);
+            let p = place_of(&f.path, &new.doc, s);
+            let is_code = symbol(&p).is_some_and(|s| declaration(&new.doc, s).0 != "container");
+            if is_code && old.get(&s.full_name()) != Some(&sum) {
+                out.push(p);
+            }
+        }
+    }
+    out
+}
+
+/// The tests that reach these symbols, also through other functions. A symbol can be a test.
+pub fn tests(overlay: &mut Overlay, rust: &mut Rust, symbols: &[Place]) -> Result<Tests, String> {
+    let mut out = Tests::default();
+    let mut known: HashSet<Key> = HashSet::new();
+    let start = symbols.iter().map(|p| (p.clone(), 0));
+    let mut queue: VecDeque<(Place, usize)> = start.collect();
+    while let Some((p, level)) = queue.pop_front() {
+        let Some(s) = symbol(&p) else { continue };
+        if !known.insert(key(&p)) {
+            continue;
+        }
+        let doc = overlay.doc(&p.path)?;
+        if is_test(&doc, s) {
+            out.found.push(Test {
+                path: p.path.clone(),
+                full: s.full.clone(),
+            });
+            continue;
+        }
+        if level > 0 && declaration(&doc, s).0 != "value" {
+            continue;
+        }
+        if level >= MAX_LEVELS || known.len() > MAX_VISITS {
+            out.is_cut = true;
+            continue;
+        }
+        let mut uses = match level {
+            0 => rust.refs(overlay, &p)?,
+            _ => rust.refs_again(overlay, &p)?,
+        };
+        uses.extend(uses_of_helper(overlay, &p.path, &s.name)?);
+        for u in uses {
+            let doc = overlay.doc(&u.path)?;
+            let from = around(&u.path, &doc, doc.line_at(u.span.start));
+            queue.extend(from.map(|f| (f, level + 1)));
+        }
+    }
+    Ok(out)
+}
+
+/// A helper file below `tests` is a part of each test program, but `rust-analyzer` finds its uses
+/// in one of them only. Here, the name is sufficient.
+fn uses_of_helper(overlay: &mut Overlay, path: &Path, name: &str) -> Result<Vec<Place>, String> {
+    let is_tests = |d: &&Path| d.file_name().is_some_and(|n| n == "tests");
+    let Some(dir) = path.ancestors().skip(1).find(is_tests) else {
+        return Ok(Vec::new());
+    };
+    let word = Regex::new(&format!(r"\b{}\(", regex::escape(name))).map_err(|e| e.to_string())?;
+    let mut out = Vec::new();
+    for (path, doc) in overlay.having(Some("*.rs"), Some(dir), |t| word.is_match(t))? {
+        out.extend(word.find_iter(&doc.text).map(|m| Place {
+            path: path.clone(),
+            span: m.range(),
+            kind: Kind::Text,
+        }));
+    }
+    Ok(out)
+}

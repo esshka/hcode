@@ -1,0 +1,242 @@
+//! One call from start to end. The session is the only state that changes between calls.
+
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use anchor_mcp::store::Workspace;
+use clap::ValueEnum;
+use schemars::JsonSchema;
+use serde::Deserialize;
+
+use crate::change::check_syntax;
+use crate::commands::Commands;
+use crate::commit::{Failure, FileChange};
+use crate::exec::{Env, Fault, exec};
+use crate::guard::lost;
+use crate::memory::Memory;
+use crate::overlay::Overlay;
+use crate::report::{changes, difference, render};
+use crate::rust::Rust;
+use crate::script::{Item, Output, Source, Step, parse};
+use crate::syntax::Pos;
+use crate::testing::{Plan, name_of};
+use crate::verify::Verify;
+
+const DEFAULT_TIMEOUT: u64 = 300;
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Deserialize, JsonSchema, ValueEnum)]
+#[serde(rename_all = "snake_case")]
+#[schemars(inline)]
+pub enum Mode {
+    #[default]
+    Strict,
+    Report,
+    Off,
+}
+
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct LookParams {
+    pub script: String,
+    /// Maximum tokens of the answer (default 8000)
+    pub budget: Option<usize>,
+}
+
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RunParams {
+    pub script: String,
+    /// strict: undo the script if it adds a compiler error or breaks a test. report: keep it and list the errors. off: no compiler
+    #[serde(default)]
+    pub check: Mode,
+    /// Time limit of the compiler and of the tests in seconds (default 300)
+    pub timeout: Option<u64>,
+    /// Show the difference and write nothing
+    #[serde(default)]
+    pub dry_run: bool,
+    /// Maximum tokens of the answer (default 8000)
+    pub budget: Option<usize>,
+}
+
+pub struct Session {
+    ws: Workspace,
+    roots: Vec<PathBuf>,
+    no_exec: bool,
+    rust: Rust,
+    memory: Memory,
+}
+
+impl std::fmt::Display for Failure {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        match self {
+            Failure::Rejected(e) => write!(f, "REJECTED: nothing written\n{e}"),
+            Failure::Failed(e) => write!(f, "FAILED: {e}"),
+        }
+    }
+}
+
+impl Session {
+    /// Without `roots`, a script can open all files, and a search looks in `cwd`.
+    pub fn new(cwd: &Path, roots: &[PathBuf], no_exec: bool) -> Result<Session, String> {
+        let ws = Workspace::new(cwd, roots)?;
+        let real = |p: &PathBuf| {
+            let path = p.canonicalize();
+            path.map_err(|e| format!("{}: {e}", p.display()))
+        };
+        let mut all: Vec<PathBuf> = roots.iter().map(real).collect::<Result<_, _>>()?;
+        if all.is_empty() {
+            all.push(ws.cwd.clone());
+        }
+        Ok(Session {
+            ws,
+            roots: all,
+            no_exec,
+            rust: Rust::new(no_exec),
+            memory: Memory::default(),
+        })
+    }
+
+    pub fn look(&mut self, p: &LookParams) -> Result<String, String> {
+        self.memory.call += 1;
+        let mut overlay = Overlay::new(&self.ws, &self.roots)?;
+        let mut commands = Commands::load(&mut overlay);
+        let script = parse(&p.script, &mut commands)?;
+        if let Some((name, pos)) = script.iter().find_map(changes_code) {
+            return Err(pos.error(format!("`{name}` changes code: use `run` for it")));
+        }
+        if let Some((name, pos)) = script.iter().find_map(runs_code) {
+            return Err(pos.error(format!("`{name}` runs code: use `run` for it")));
+        }
+        let mut env = Env {
+            overlay: &mut overlay,
+            rust: &mut self.rust,
+            commands: &commands,
+            memory: &self.memory,
+        };
+        let done = exec(&script, &mut env).map_err(|f| f.text)?;
+        let show = |p: &Path| self.ws.show(p);
+        let (text, shown) = render(&show, &done.notes, &done.outputs, p.budget);
+        let call = self.memory.call;
+        shown
+            .iter()
+            .for_each(|s| self.memory.seen.show(s, &s.doc, call));
+        done.focused.into_iter().for_each(|f| self.memory.focus(f));
+        Ok(text)
+    }
+
+    pub fn run(&mut self, p: &RunParams) -> Result<String, Failure> {
+        let rejected = Failure::Rejected;
+        self.memory.call += 1;
+        let call = self.memory.call;
+        let mut overlay = Overlay::new(&self.ws, &self.roots).map_err(rejected)?;
+        let mut commands = Commands::load(&mut overlay);
+        let script = parse(&p.script, &mut commands).map_err(rejected)?;
+        let show = |p: &Path| self.ws.show(p);
+        let mut env = Env {
+            overlay: &mut overlay,
+            rust: &mut self.rust,
+            commands: &commands,
+            memory: &self.memory,
+        };
+        let done = match exec(&script, &mut env) {
+            Ok(done) => done,
+            Err(Fault { text, current }) => {
+                let (text, shown) = render(&show, &[text], &current, p.budget);
+                shown
+                    .iter()
+                    .for_each(|s| self.memory.seen.show(s, &s.doc, call));
+                return Err(rejected(text));
+            }
+        };
+        let t = overlay.transaction();
+        drop(overlay);
+        check_syntax(&t, show).map_err(rejected)?;
+        let mut head = lost(&t, &p.script);
+        if t.files.is_empty() && script.iter().any(|i| changes_code(i).is_some()) {
+            head.push("no change: the files already have this text".into());
+        }
+        if p.dry_run {
+            head.push("dry run: nothing written, no compiler check, no tests".into());
+            head.extend(done.notes);
+            head.extend(difference(&show, &t));
+            head.extend(done.plan.iter().map(planned));
+            return Ok(render(&show, &head, &done.outputs, p.budget).0);
+        }
+        head.extend(changes(&show, &t));
+        head.extend(done.notes);
+        let mut verify = Verify {
+            ws: &self.ws,
+            rust: &mut self.rust,
+            no_exec: self.no_exec,
+            mode: p.check,
+            limit: Duration::from_secs(p.timeout.unwrap_or(DEFAULT_TIMEOUT)),
+        };
+        let (rows, outcome) = verify.run(&t, done.plan.as_ref())?;
+        head.extend(rows);
+        let (text, shown) = render(&show, &head, &done.outputs, p.budget);
+        if !t.files.is_empty() {
+            self.memory.wrote(&t);
+        }
+        for s in &shown {
+            match t.files.iter().find(|f| f.path == s.path) {
+                None => self.memory.seen.show(s, &s.doc, call),
+                Some(FileChange { new: Some(new), .. }) => {
+                    self.memory.seen.show(s, &new.doc, call);
+                }
+                Some(_) => {}
+            }
+        }
+        done.focused.into_iter().for_each(|f| self.memory.focus(f));
+        for name in outcome.passed {
+            self.memory.tested(name, true);
+        }
+        for name in outcome.failed.into_keys() {
+            self.memory.tested(name, false);
+        }
+        if !t.files.is_empty() {
+            self.memory.history.push(t, call);
+        }
+        Ok(text)
+    }
+
+    pub fn undo(&mut self, n: usize) -> Result<String, Failure> {
+        self.memory.call += 1;
+        let back = self.memory.history.undo(&self.ws, n)?;
+        self.rust.wrote(back.files.iter().map(|f| f.path.clone()));
+        self.memory.wrote(&back);
+        let show = |p: &Path| self.ws.show(p);
+        let mut rows = vec!["undone".to_string()];
+        rows.extend(changes(&show, &back));
+        Ok(rows.join("\n"))
+    }
+}
+
+fn planned(plan: &Plan) -> String {
+    let names: Vec<String> = plan.tests.iter().map(name_of).collect();
+    match (plan.is_all, names.is_empty()) {
+        (true, _) => "test: would run all tests".into(),
+        (_, true) => "test: no test reaches this code".into(),
+        _ => format!("test: would run {}", names.join(", ")),
+    }
+}
+
+/// The name and the place of a step that starts tests.
+fn runs_code(item: &Item) -> Option<(&str, &Pos)> {
+    let Item::Statement(s) = item else {
+        return None;
+    };
+    let step = s.steps.last();
+    let step = step.filter(|c| matches!(c.what, Step::Output(Output::Test)));
+    match s.source.what {
+        Source::Test(_) => Some(("test", &s.source.pos)),
+        _ => step.map(|c| (&*c.name, &c.pos)),
+    }
+}
+
+/// The name and the place of the step that changes code.
+fn changes_code(item: &Item) -> Option<(&str, &Pos)> {
+    match item {
+        Item::Def(def) => Some(("def", &def.pos)),
+        Item::Statement(s) => s.change().map(|c| (&*c.name, &c.pos)),
+    }
+}

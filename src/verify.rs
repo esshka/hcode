@@ -1,0 +1,269 @@
+//! From a transaction to files that passed the compiler and the tests, or to the old files.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::PathBuf;
+use std::time::Duration;
+
+use anchor_mcp::store::Workspace;
+
+use crate::check::{self, CompileError, Verdict, compare, workspace_of};
+use crate::commit::{Failure, Transaction, commit};
+use crate::rust::Rust;
+use crate::session::Mode;
+use crate::testing::{Group, Outcome, Plan, by_workspace, is_same, name_of, test};
+
+const MAX_ERRORS: usize = 10;
+const MAX_FAILED: usize = 5;
+const OTHER_MODES: &str =
+    "To keep a change that does not pass, use the check mode `report` or `off`";
+
+pub struct Verify<'a> {
+    pub ws: &'a Workspace,
+    pub rust: &'a mut Rust,
+    pub no_exec: bool,
+    pub mode: Mode,
+    /// For each run of a program.
+    pub limit: Duration,
+}
+
+impl Verify<'_> {
+    /// Writes the transaction, checks it, and runs the tests.
+    pub fn run(
+        &mut self,
+        t: &Transaction,
+        plan: Option<&Plan>,
+    ) -> Result<(Vec<String>, Outcome), Failure> {
+        if plan.is_some() && self.no_exec {
+            let what = "`test` is off, because hcode runs with --no-exec";
+            return Err(Failure::Rejected(what.into()));
+        }
+        let mut rows = match t.files.is_empty() {
+            true => Vec::new(),
+            false => self.checked(t)?,
+        };
+        let mut outcome = Outcome::default();
+        if let Some(plan) = plan {
+            let (more, result) = self.tested(t, plan)?;
+            rows.extend(more);
+            outcome = result;
+        }
+        Ok((rows, outcome))
+    }
+
+    fn tested(&mut self, t: &Transaction, plan: &Plan) -> Result<(Vec<String>, Outcome), Failure> {
+        let cut = match plan.is_cut {
+            true => ". There can be more: the search for tests stopped at its limit",
+            false => "",
+        };
+        if !plan.is_all && plan.tests.is_empty() {
+            let what = format!("test: NOTHING RAN, because no test reaches this code{cut}");
+            return Ok((vec![what], Outcome::default()));
+        }
+        let mut roots = check::workspaces(t);
+        if roots.is_empty() {
+            roots.extend(workspace_of(&self.ws.cwd.join("any")));
+        }
+        let groups = by_workspace(plan, &roots);
+        let is_strict = self.mode == Mode::Strict && !t.files.is_empty();
+        let mut result = Outcome::default();
+        for (root, group) in &groups {
+            match test(root, group, self.limit) {
+                Ok(o) => result.add(o),
+                Err(e) if is_strict => {
+                    self.take_back(t)?;
+                    return Err(Failure::Rejected(format!("{e}\n{OTHER_MODES}")));
+                }
+                Err(e) => return Ok((vec![format!("test: not complete: {e}")], result)),
+            }
+        }
+        let mut rows = Vec::new();
+        if !result.failed.is_empty() && is_strict {
+            self.take_back(t)?;
+            let old = self.old_failures(groups, &result)?;
+            let new: Vec<_> = result
+                .failed
+                .iter()
+                .filter(|(n, _)| !old.contains(*n))
+                .collect();
+            if !new.is_empty() {
+                let title = format!("the script breaks {} tests", new.len());
+                let text = failures(title, new.into_iter()).join("\n");
+                return Err(Failure::Rejected(format!("{text}\n{OTHER_MODES}")));
+            }
+            self.write(t)?;
+            let names: Vec<_> = result.failed.keys().cloned().collect();
+            let (n, names) = (names.len(), names.join(", "));
+            rows.push(format!(
+                "test: {n} tests failed before this script too: {names}"
+            ));
+        } else if !result.failed.is_empty() {
+            let title = format!("test: {} FAILED", result.failed.len());
+            rows.extend(failures(title, result.failed.iter()));
+        }
+        let what = match plan.is_all {
+            true => "of all tests",
+            false => "of the tests that reach this code",
+        };
+        let ignored = match result.ignored {
+            0 => String::new(),
+            n => format!(", {n} ignored"),
+        };
+        let passed = result.passed.len();
+        rows.push(format!("test: {passed} passed {what}{ignored}{cut}"));
+        let ran = |name: &String| {
+            let mut all = result.passed.iter().chain(result.failed.keys());
+            all.any(|n| is_same(n, name))
+        };
+        let missing: Vec<String> = plan.tests.iter().map(name_of).filter(|n| !ran(n)).collect();
+        if !missing.is_empty() {
+            rows.push(format!("test: did not run: {}", missing.join(", ")));
+        }
+        Ok((rows, result))
+    }
+
+    /// The tests of this result that fail with the old files too.
+    fn old_failures(
+        &mut self,
+        groups: BTreeMap<PathBuf, Group>,
+        result: &Outcome,
+    ) -> Result<BTreeSet<String>, Failure> {
+        let mut old = BTreeSet::new();
+        for (root, group) in groups {
+            let names = result.failed.keys().cloned().collect();
+            let before = test(&root, &Group { names, ..group }, self.limit)
+                .map_err(|e| Failure::Rejected(format!("the tests of the old code: {e}")))?;
+            old.extend(before.failed.into_keys());
+        }
+        Ok(old)
+    }
+
+    fn write(&mut self, t: &Transaction) -> Result<(), Failure> {
+        // Also after an error: a file can have the new text for a short time.
+        self.rust.wrote(t.files.iter().map(|f| f.path.clone()));
+        commit(self.ws, t)
+    }
+
+    /// Writes the transaction and checks it. In the mode `strict`, a bad one does not stay.
+    fn checked(&mut self, t: &Transaction) -> Result<Vec<String>, Failure> {
+        let (mode, limit) = (self.mode, self.limit);
+        self.write(t)?;
+        if self.no_exec {
+            return Ok(vec![
+                "check: none, because hcode runs with --no-exec".into(),
+            ]);
+        }
+        if mode == Mode::Off {
+            return Ok(vec!["check: off".into()]);
+        }
+        let all = check::workspaces(t);
+        if all.is_empty() {
+            return Ok(vec![
+                "check: none, no Rust code of a Cargo project changed".into(),
+            ]);
+        }
+        match (check_all(&all, limit), mode) {
+            (Ok(errors), _) if errors.is_empty() => {
+                Ok(vec!["check: passed, the code and its tests compile".into()])
+            }
+            (Ok(errors), Mode::Report) => {
+                let title = format!("check: {} compiler errors", errors.len());
+                Ok(self.list(title, &errors))
+            }
+            (Err(e), Mode::Report) => Ok(vec![format!("check: not complete: {e}")]),
+            (Err(e), _) => {
+                self.take_back(t)?;
+                Err(Failure::Rejected(format!("{e}\n{OTHER_MODES}")))
+            }
+            (Ok(errors), _) => self.compared(t, errors, &all, limit),
+        }
+    }
+
+    fn compared(
+        &mut self,
+        t: &Transaction,
+        errors: Vec<CompileError>,
+        all: &BTreeSet<PathBuf>,
+        limit: Duration,
+    ) -> Result<Vec<String>, Failure> {
+        self.take_back(t)?;
+        let before = check_all(all, limit)
+            .map_err(|e| Failure::Rejected(format!("the check of the old code: {e}")))?;
+        match compare(&before, errors) {
+            Verdict::Reject(new) => {
+                let title = format!(
+                    "the script adds {} compiler errors. The line numbers are from its result",
+                    new.len()
+                );
+                Err(Failure::Rejected(self.list(title, &new).join("\n")))
+            }
+            Verdict::Keep(old, visible) => {
+                self.write(t)?;
+                let title = format!("check: no new errors, {old} old errors stay");
+                if visible.is_empty() {
+                    return Ok(vec![title]);
+                }
+                let n = visible.len();
+                let title = format!("{title}. {n} other errors are visible now");
+                Ok(self.list(title, &visible))
+            }
+        }
+    }
+
+    fn take_back(&mut self, t: &Transaction) -> Result<(), Failure> {
+        self.write(&t.reversed()).map_err(|e| {
+            let (Failure::Rejected(e) | Failure::Failed(e)) = e;
+            let files = t.files.iter().map(|f| self.ws.show(&f.path));
+            let files: Vec<String> = files.collect();
+            Failure::Failed(format!(
+                "the check did not pass, and the old files cannot come back: {e}\nLook at these files: {}",
+                files.join(", ")
+            ))
+        })
+    }
+
+    fn list(&self, title: String, errors: &[CompileError]) -> Vec<String> {
+        let mut rows = vec![title];
+        for e in errors.iter().take(MAX_ERRORS) {
+            let place = match e.line {
+                0 => String::new(),
+                _ => format!("{}:{}:{} ", self.ws.show(&e.path), e.line, e.column),
+            };
+            let code = match e.code.is_empty() {
+                true => String::new(),
+                false => format!("{} ", e.code),
+            };
+            rows.push(format!("{place}{code}{}", e.message));
+            if !e.source.is_empty() {
+                rows.push(format!("  {}|{}", e.line, e.source));
+            }
+        }
+        if errors.len() > MAX_ERRORS {
+            rows.push(format!("and {} more errors", errors.len() - MAX_ERRORS));
+        }
+        rows
+    }
+}
+
+fn failures<'f>(
+    title: String,
+    all: impl ExactSizeIterator<Item = (&'f String, &'f String)>,
+) -> Vec<String> {
+    let more = all.len().saturating_sub(MAX_FAILED);
+    let mut rows = vec![title];
+    for (name, text) in all.take(MAX_FAILED) {
+        rows.push(format!("FAILED {name}"));
+        rows.extend(text.lines().map(|l| format!("  {l}")));
+    }
+    if more > 0 {
+        rows.push(format!("and {more} more failed tests"));
+    }
+    rows
+}
+
+fn check_all(roots: &BTreeSet<PathBuf>, limit: Duration) -> Result<Vec<CompileError>, String> {
+    let mut all = Vec::new();
+    for root in roots {
+        all.extend(check::check(root, limit)?);
+    }
+    Ok(all)
+}

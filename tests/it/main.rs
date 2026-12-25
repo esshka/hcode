@@ -1,0 +1,15 @@
+//! One program for all tests, so that they run at the same time.
+
+mod bed;
+mod changes;
+mod check;
+mod cli;
+mod commands;
+mod context;
+mod guard;
+mod look;
+mod map;
+mod mcp;
+mod rust;
+mod testing;
+mod transactions;
