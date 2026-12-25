@@ -128,7 +128,7 @@ fn symbol(overlay: &mut Overlay, query: &str) -> Result<Place, String> {
             let all = doc.parsed().map_or(Vec::new(), |p| p.find(name));
             let all: Vec<Place> = all.iter().map(|s| place_of(&real, &doc, s)).collect();
             if all.len() > 1 {
-                return definition(&all).ok_or_else(|| overloads(name, &all, path));
+                return definition(&all).ok_or_else(|| overloads(overlay, name, &all));
             }
         }
         let count = doc.parsed().map_or(0, |p| p.find(name).len());
@@ -174,10 +174,7 @@ fn symbol(overlay: &mut Overlay, query: &str) -> Result<Place, String> {
             let near = similar_names(&all, query);
             Err(format!("no symbol `{query}`{near}"))
         }
-        _ if is_cpp(&found[0].path) && found.iter().all(|p| p.path == found[0].path) => {
-            let path = overlay.show(&found[0].path);
-            Err(overloads(query, &found, &path))
-        }
+        _ if has_overloads(&found) => Err(overloads(overlay, query, &found)),
         n => {
             let names = found.iter().take(MAX_LIST).map(|p| match &p.kind {
                 Kind::Symbol(s) => format!("\n  {}::{}", overlay.show(&p.path), s.full),
@@ -208,16 +205,32 @@ fn definition(found: &[Place]) -> Option<Place> {
     (code.next().is_none() && found.iter().all(is_same)).then(|| first.clone())
 }
 
-fn overloads(name: &str, found: &[Place], path: &str) -> String {
-    let lines = found.iter().filter_map(|p| match &p.kind {
-        Kind::Symbol(s) => Some(format!("{}-{}", s.lines.0 + 1, s.lines.1)),
+/// Two functions with one name in one file, so that a path does not select one of them.
+fn has_overloads(found: &[Place]) -> bool {
+    let mut known = HashSet::new();
+    let mut names = found.iter().filter_map(|p| match &p.kind {
+        Kind::Symbol(s) if is_cpp(&p.path) => Some((&p.path, &s.full)),
         _ => None,
     });
-    let lines: Vec<String> = lines.collect();
+    names.any(|n| !known.insert(n))
+}
+
+fn overloads(overlay: &mut Overlay, name: &str, found: &[Place]) -> String {
+    let mut rows = String::new();
+    for p in found.iter().take(MAX_LIST) {
+        if let (Kind::Symbol(s), Ok(doc)) = (&p.kind, overlay.doc(&p.path)) {
+            let line = doc.line_at(s.node.start);
+            let show = overlay.show(&p.path);
+            rows += &format!("\n  {show}:{} {}", line + 1, doc.line(line).trim());
+        }
+    }
+    let more = match found.len().saturating_sub(MAX_LIST) {
+        0 => String::new(),
+        n => format!("\n  and {n} more"),
+    };
     format!(
-        "`{name}` is the name of {} symbols in {path}, in the lines {}. Select one with a part of its first line: find(\"text\", \"{path}\") | up",
-        found.len(),
-        lines.join(", ")
+        "`{name}` is the name of {} symbols:{rows}{more}\nSelect one with a part of its line: find(\"text\", \"path\") | up",
+        found.len()
     )
 }
 

@@ -100,7 +100,17 @@ fn a_symbol_is_the_definition() {
     let out = bed.see("sym(\"src/store.h::Store::load\")");
     has(&out, &["int load(int a) const;"]);
     let e = bed.look("sym(\"src/store.cpp::Store::add\")").unwrap_err();
-    has(&e, &["2 symbols in src/store.cpp", "11-13, 15-17", "| up"]);
+    has(
+        &e,
+        &[
+            "2 symbols",
+            "src/store.cpp:11 void Store::add(int a) {",
+            "src/store.cpp:15 void Store::add(float a) {",
+            "| up",
+        ],
+    );
+    let e = bed.look("sym(\"Store::add\")").unwrap_err();
+    has(&e, &["4 symbols", "src/store.h:10 void add(float a);"]);
     let out = bed.see("find(\"add(float a) {\", \"src/store.cpp\") | up");
     has(&out, &["void Store::add(float a)"]);
 }
