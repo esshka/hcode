@@ -1,5 +1,6 @@
 //! One call from start to end. The session is the only state that changes between calls.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -11,12 +12,14 @@ use serde::Deserialize;
 use crate::again::corrected;
 use crate::change::check_syntax;
 use crate::commands::Commands;
-use crate::commit::{Failure, FileChange};
-use crate::exec::{Env, Fault, exec};
+use crate::commit::{Failure, FileChange, Transaction};
+use crate::cpp;
+use crate::exec::{Done, Env, Fault, exec};
 use crate::format::format;
 use crate::guard::lost;
 use crate::memory::Memory;
 use crate::overlay::Overlay;
+use crate::peek::insert;
 use crate::report::{changes, difference, render};
 use crate::rust::Rust;
 use crate::script::{Item, Output, Source, Step, parse};
@@ -25,6 +28,8 @@ use crate::testing::{Plan, name_of};
 use crate::verify::Verify;
 
 const DEFAULT_TIMEOUT: u64 = 300;
+const MAX_PEEK_TESTS: usize = 5;
+const PEEK_HINT: &str = "`find(\"expression\") | peek` needs a full expression, and peek(\"value\") a line where a statement can start";
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Deserialize, JsonSchema, ValueEnum)]
 #[serde(rename_all = "snake_case")]
@@ -169,6 +174,19 @@ impl Session {
                 return Err(rejected(text));
             }
         };
+        if !done.peeks.is_empty() {
+            if overlay.changed().next().is_some() {
+                let what =
+                    "`peek` needs a script without changes. Write the change first, then peek";
+                return Err(rejected(what.into()));
+            }
+            let names = insert(&mut overlay, &done.peeks).map_err(rejected)?;
+            let t = overlay.transaction();
+            drop(overlay);
+            check_syntax(&t, show, |_| false)
+                .map_err(|e| rejected(format!("the value does not fit there: {e}\n{PEEK_HINT}")))?;
+            return self.peek(p, done, &t, &names);
+        }
         let mut notes = std::mem::take(&mut done.notes);
         if !self.no_exec {
             match format(&mut overlay) {
@@ -185,7 +203,10 @@ impl Session {
         }
         let t = overlay.transaction();
         drop(overlay);
-        check_syntax(&t, show).map_err(rejected)?;
+        // The grammar of C++ has false errors for correct code, so the compiler decides.
+        let has_compiler = !self.no_exec && !p.dry_run && p.check != Mode::Off;
+        let skip = |p: &Path| has_compiler && cpp::is_cpp(p) && cpp::database(p).is_some();
+        check_syntax(&t, show, skip).map_err(rejected)?;
         let mut head = lost(&t, text);
         if t.files.is_empty() && script.iter().any(|i| changes_code(i).is_some()) {
             head.push("no change: the files already have this text".into());
@@ -199,15 +220,9 @@ impl Session {
         }
         head.extend(changes(&show, &t));
         head.extend(notes);
-        let mut verify = Verify {
-            ws: &self.ws,
-            rust: &mut self.rust,
-            no_exec: self.no_exec,
-            mode: p.check,
-            limit: Duration::from_secs(p.timeout.unwrap_or(DEFAULT_TIMEOUT)),
-        };
-        let (rows, outcome) = verify.run(&t, done.plan.as_ref())?;
+        let (rows, outcome) = self.verify(p).run(&t, done.plan.as_ref())?;
         head.extend(rows);
+        let show = |p: &Path| self.ws.show(p);
         let (text, shown) = render(&show, &head, &done.outputs, p.budget);
         if !t.files.is_empty() {
             self.memory.wrote(&t);
@@ -234,6 +249,51 @@ impl Session {
         Ok(text)
     }
 
+    /// Runs tests with the probes. The files are the same after it.
+    fn peek(
+        &mut self,
+        p: &RunParams,
+        done: Done,
+        t: &Transaction,
+        names: &[String],
+    ) -> Result<String, Failure> {
+        // `sym("name") | test` in the script selects the tests.
+        let mut tests = done.plan.map_or(done.near, |plan| plan.tests);
+        let mut known = HashSet::new();
+        tests.retain(|t| known.insert(t.clone()));
+        let more = tests.len().saturating_sub(MAX_PEEK_TESTS);
+        tests.truncate(MAX_PEEK_TESTS);
+        let mut head = match p.dry_run {
+            true => {
+                let names: Vec<String> = tests.iter().map(name_of).collect();
+                vec![format!("dry run: `peek` would run {}", names.join(", "))]
+            }
+            false => self.verify(p).peek(t, names, &tests)?,
+        };
+        if more > 0 {
+            head.push(format!(
+                "{more} more tests reach this code. To select one: sym(\"its name\") | test"
+            ));
+        }
+        let show = |p: &Path| self.ws.show(p);
+        let (text, shown) = render(&show, &head, &done.outputs, p.budget);
+        let call = self.memory.call;
+        shown
+            .iter()
+            .for_each(|s| self.memory.seen.show(s, &s.doc, call));
+        done.focused.into_iter().for_each(|f| self.memory.focus(f));
+        Ok(text)
+    }
+
+    fn verify(&mut self, p: &RunParams) -> Verify<'_> {
+        Verify {
+            ws: &self.ws,
+            rust: &mut self.rust,
+            no_exec: self.no_exec,
+            mode: p.check,
+            limit: Duration::from_secs(p.timeout.unwrap_or(DEFAULT_TIMEOUT)),
+        }
+    }
     pub fn undo(&mut self, n: usize) -> Result<String, Failure> {
         self.memory.call += 1;
         let back = self.memory.history.undo(&self.ws, n)?;
@@ -248,6 +308,7 @@ impl Session {
 
 fn planned(plan: &Plan) -> String {
     let names: Vec<String> = plan.tests.iter().map(name_of).collect();
+    let names = [names, plan.names.clone()].concat();
     match (plan.is_all, names.is_empty()) {
         (true, _) => "test: would run all tests".into(),
         (_, true) => "test: no test reaches this code".into(),
@@ -261,7 +322,7 @@ fn runs_code(item: &Item) -> Option<(&str, &Pos)> {
         return None;
     };
     let step = s.steps.last();
-    let step = step.filter(|c| matches!(c.what, Step::Output(Output::Test)));
+    let step = step.filter(|c| matches!(c.what, Step::Output(Output::Test) | Step::Peek(_)));
     match s.source.what {
         Source::Test(_) => Some(("test", &s.source.pos)),
         _ => step.map(|c| (&*c.name, &c.pos)),

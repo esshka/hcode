@@ -14,7 +14,7 @@ dependencies = [
 [[package]]
 name = "anchor-mcp"
 version = "0.6.0"
-source = "git+https://github.com/esshka/anchor-mcp?rev=ccc17d54ea060a131566430ce61f66f321dbe667#ccc17d54ea060a131566430ce61f66f321dbe667"
+source = "git+https://github.com/esshka/anchor-mcp?rev=c95f18365594459bc022a16a8e39956c46b573ef#c95f18365594459bc022a16a8e39956c46b573ef"
 dependencies = [
  "clap",
  "ignore",
@@ -29,6 +29,7 @@ dependencies = [
  "tokio",
  "tree-sitter",
  "tree-sitter-clojure-orchard",
+ "tree-sitter-cpp",
  "tree-sitter-dart",
  "tree-sitter-go",
  "tree-sitter-javascript",
@@ -1083,6 +1084,16 @@ name = "tree-sitter-clojure-orchard"
 version = "0.2.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "61a0e0695faad3475bcddbf300c9d11a301a2df96b0873eee46ab7e64f7f65d8"
+dependencies = [
+ "cc",
+ "tree-sitter-language",
+]
+
+[[package]]
+name = "tree-sitter-cpp"
+version = "0.23.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "df2196ea9d47b4ab4a31b9297eaa5a5d19a0b121dceb9f118f6790ad0ab94743"
 dependencies = [
  "cc",
  "tree-sitter-language",

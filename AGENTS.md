@@ -27,9 +27,11 @@ script text ──parse──> statements ──exec──> overlay (old and new
 | `src/format.rs` | Keeps formatted Rust files formatted | Starts `rustfmt` |
 | `src/guard.rs` | What a change removed without saying so | No |
 | `src/testing.rs` | `cargo test` for some tests, and its result | Yes |
+| `src/cpp.rs` | C++: who includes a file, the compiler check, and `ctest` | Yes |
 | `src/verify.rs` | Write, check, test, and take back | Yes |
 | `src/context.rs` | The step `context`: code, types, signatures, uses, tests | Through `rust.rs` |
 | `src/seen.rs` | What the agent saw | No |
+| `src/peek.rs` | The probes for `peek`, and the values that they wrote | Through the overlay |
 | `src/report.rs` | The text of an answer, with its size limit | No |
 | `src/commit.rs` | Writes a transaction, takes it back, the history | Yes |
 | `src/lsp.rs` | The JSON-RPC client | Yes |
@@ -39,6 +41,7 @@ script text ──parse──> statements ──exec──> overlay (old and new
 | `src/mcp.rs`, `src/main.rs` | The server and the CLI. No logic | Yes |
 | `docs/language.md` | The language reference. `hcode spec` prints it | |
 | `docs/tool.md` | The description of the tool `run`. Each session pays for its size | |
+| `plugin/`, `.claude-plugin/` | The plugin for Claude Code: the server, and the reminder in `plugin/hooks/session.json` | |
 | `tests/it/` | The integration tests, in one program | |
 | `openspec/` | The specs and the design, with the reasons | |
 
@@ -50,6 +53,7 @@ script text ──parse──> statements ──exec──> overlay (old and new
 4. The definitions of the tools have a limit of 4,000 bytes. A test measures it.
 5. If you change a step, change `docs/language.md`, `docs/tool.md`, and the lists in `src/script.rs`.
 6. Each source file has fewer than 700 lines.
+7. Keep `alwaysLoad` and the reminder in `plugin/`. Without them, agents have the editor and do not use it.
 
 ## Change it
 

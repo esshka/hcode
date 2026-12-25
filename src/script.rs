@@ -15,8 +15,15 @@ pub enum Source {
     Help(Option<String>),
     /// The symbols in focus and their links, with signatures or not.
     Map(bool),
-    /// The tests that reach the changes, or all tests.
-    Test(bool),
+    Test(Tests),
+}
+
+#[derive(Debug, Clone)]
+pub enum Tests {
+    /// The tests that reach the changes.
+    Changes,
+    All,
+    Named(String),
 }
 
 #[derive(Debug, Clone)]
@@ -32,6 +39,8 @@ pub enum Step {
     Expect(usize),
     Change(Change),
     Output(Output),
+    /// Values that `peek` shows, or none for the selected expression.
+    Peek(Vec<String>),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -87,11 +96,11 @@ pub const SOURCES: [(&str, &str); 8] = [
     ("match", "(regex) or (regex, glob)"),
     ("help", "() or (word)"),
     ("map", "() or (\"signatures\")"),
-    ("test", "() or (\"all\")"),
+    ("test", "() or (\"all\") or (name)"),
     ("again", "() or (old, new)"),
 ];
 
-pub const STEPS: [(&str, &str); 22] = [
+pub const STEPS: [(&str, &str); 23] = [
     ("body", ""),
     ("find", "(text)"),
     ("match", "(regex)"),
@@ -114,6 +123,7 @@ pub const STEPS: [(&str, &str); 22] = [
     ("count", ""),
     ("context", "() or (\"all\")"),
     ("test", ""),
+    ("peek", "() or (value, value, ...)"),
 ];
 
 pub fn names(list: &[(&str, &str)]) -> String {
@@ -181,7 +191,7 @@ fn follows(last: &Call<Step>, next: &Step, name: &str) -> Result<(), String> {
         (Step::Output(Output::Lines(..)), Step::Change(_)) => Err(format!(
             "`lines` is for output only, because line numbers move. For `{name}`, select the code with `span(first, last)` or `find(text)`"
         )),
-        (Step::Change(_) | Step::Output(_), _) => Err(format!(
+        (Step::Change(_) | Step::Output(_) | Step::Peek(_), _) => Err(format!(
             "`{}` ends its statement: start a new one before `{name}`",
             last.name
         )),
@@ -230,8 +240,9 @@ fn source(name: &str, args: Vec<Value>) -> Result<Source, String> {
         }
         ("map", None, ..) => Source::Map(false),
         ("map", Some(Value::Text(w)), None, _) if w == "signatures" => Source::Map(true),
-        ("test", None, ..) => Source::Test(false),
-        ("test", Some(Value::Text(w)), None, _) if w == "all" => Source::Test(true),
+        ("test", None, ..) => Source::Test(Tests::Changes),
+        ("test", Some(Value::Text(w)), None, _) if w == "all" => Source::Test(Tests::All),
+        ("test", Some(Value::Text(n)), None, _) => Source::Test(Tests::Named(some(n, name)?)),
         ("again", ..) => {
             return Err("`again` is for `run` only, and is alone in its script".into());
         }
@@ -249,6 +260,17 @@ fn source(name: &str, args: Vec<Value>) -> Result<Source, String> {
 }
 
 fn step(name: &str, args: Vec<Value>) -> Result<Step, String> {
+    if name == "peek" {
+        let text = |v| match v {
+            Value::Text(t) => some(t, name),
+            _ => Err("wrong values: use `peek` with text, for example peek(\"x.len()\")".into()),
+        };
+        return args
+            .into_iter()
+            .map(text)
+            .collect::<Result<_, _>>()
+            .map(Step::Peek);
+    }
     let mut args = args.into_iter();
     Ok(match (name, args.next(), args.next(), args.next()) {
         ("body", None, ..) => Step::Body,

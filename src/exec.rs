@@ -10,17 +10,20 @@ use regex::Regex;
 use crate::change::{edit, inner_lines, lines_of, splice};
 use crate::commands::{Commands, store};
 use crate::context::context;
-use crate::links;
+use crate::cpp::is_cpp;
+use crate::links::{self, Test};
 use crate::map::map;
 use crate::memory::{Focus, Memory};
 use crate::overlay::Overlay;
+use crate::peek::Peek;
 use crate::report::Output;
 use crate::rust::Rust;
-use crate::script::{Change, Item, Output as Out, Source, Statement, Step};
+use crate::script::{Change, Item, Output as Out, Source, Statement, Step, Tests};
 use crate::seen::{Seen, Shown};
 use crate::select::{Kind, Place, Selection, home, narrow, place_of, source, text_of};
 use crate::testing::Plan;
 
+const MAX_PEEKS: usize = 10;
 const MAX_STAYS: usize = 5;
 /// With more changed symbols, `test` runs all tests.
 const MAX_CHANGED: usize = 60;
@@ -33,6 +36,9 @@ pub struct Done {
     /// The symbols that go on the map.
     pub focused: Vec<Focus>,
     pub plan: Option<Plan>,
+    pub peeks: Vec<Peek>,
+    /// The tests that reach the places of `peek`, the closest first.
+    pub near: Vec<Test>,
 }
 
 pub struct Fault {
@@ -106,8 +112,12 @@ pub fn exec(script: &[Item], env: &mut Env) -> Result<Done, Fault> {
                 );
                 done.outputs.push(Output::Text(text.map_err(at)?));
             }
-            Source::Test(true) => done.plan.get_or_insert_default().is_all = true,
-            Source::Test(false) => test_changes = Some(&s.source.pos),
+            Source::Test(Tests::All) => done.plan.get_or_insert_default().is_all = true,
+            Source::Test(Tests::Named(name)) => {
+                let plan = done.plan.get_or_insert_default();
+                plan.names.push(name.clone());
+            }
+            Source::Test(Tests::Changes) => test_changes = Some(&s.source.pos),
             _ => run(s, env, &mut done)?,
         }
     }
@@ -132,6 +142,10 @@ fn plan_changes(env: &mut Env, done: &mut Done) -> Result<(), String> {
         }
     }
     let plan = done.plan.get_or_insert_default();
+    let has_cpp = env.overlay.changed().any(|(p, _)| is_cpp(p));
+    if has_cpp && !plan.is_all && plan.names.is_empty() {
+        return Err("`test` cannot find the tests that reach C++ code. Name them, one in each statement: test(\"name\"), or run all: test(\"all\")".into());
+    }
     if symbols.len() > MAX_CHANGED {
         plan.is_all = true;
         return Ok(());
@@ -180,6 +194,21 @@ fn run(statement: &Statement, env: &mut Env, done: &mut Done) -> Result<(), Faul
                 let plan = done.plan.get_or_insert_default();
                 plan.is_cut |= found.is_cut;
                 plan.tests.extend(found.found);
+                return Ok(());
+            }
+            Step::Peek(values) => {
+                if selection.places.is_empty() || selection.places.len() > MAX_PEEKS {
+                    let n = selection.places.len();
+                    let what = format!("`peek` needs 1 to {MAX_PEEKS} places, found {n}");
+                    return Err(at(what).into());
+                }
+                let symbols = links::targets(overlay, &selection.places).map_err(at)?;
+                done.near
+                    .extend(links::tests(overlay, rust, &symbols).map_err(at)?.found);
+                done.peeks.extend(selection.places.iter().map(|p| Peek {
+                    place: p.clone(),
+                    values: values.clone(),
+                }));
                 return Ok(());
             }
             Step::Output(out) => {

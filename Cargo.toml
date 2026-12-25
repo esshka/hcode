@@ -8,7 +8,7 @@ license = "MIT"
 publish = false
 
 [dependencies]
-anchor-mcp = { git = "https://github.com/esshka/anchor-mcp", rev = "ccc17d54ea060a131566430ce61f66f321dbe667" }
+anchor-mcp = { git = "https://github.com/esshka/anchor-mcp", rev = "c95f18365594459bc022a16a8e39956c46b573ef" }
 clap = { version = "4", features = ["derive"] }
 ignore = "0.4"
 regex = "1"
@@ -17,10 +17,8 @@ schemars = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 similar = "3"
-tokio = { version = "1", features = ["rt", "macros", "sync"] }
-
-[dev-dependencies]
 tempfile = "3"
+tokio = { version = "1", features = ["rt", "macros", "sync"] }
 
 [profile.release]
 lto = "thin"

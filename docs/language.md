@@ -37,7 +37,7 @@ sym("main") | body | replace(r#"println!("a\n");"#)
 | `match(regex)`, `match(regex, glob)` | Each match of the regular expression. `^` and `$` are the start and the end of a line |
 | `help`, `help(word)` | The commands of the project, or the text about one command or step. No steps can follow |
 | `map`, `map("signatures")` | The symbols that you work on, their links, and what is still open. No steps can follow |
-| `test`, `test("all")` | Runs the tests that reach the changes of this script, or all tests. No steps can follow |
+| `test`, `test("all")`, `test(name)` | Runs the tests that reach the changes of this script, all tests, or one test by its name. No steps can follow |
 | `again`, `again(old, new)` | The last script that wrote nothing, with a correction. Only for `run`, and alone in the script |
 
 A regular expression looks at the full file, so `\s` also matches the end of a line. For spaces at the start of a line, use `^[ \t]*`.
@@ -52,7 +52,7 @@ find("TODO", "src/**/*.rs")
 match("fn \w+_old", "*.rs")
 ```
 
-A symbol includes the comments and attributes directly above it. Symbols work in Rust, Go, TypeScript, JavaScript, Python, Ruby, Clojure, Dart, Swift, and Kotlin. `rename` and `refs` work in Rust only.
+A symbol includes the comments and attributes directly above it. Symbols work in Rust, Go, TypeScript, JavaScript, Python, Ruby, Clojure, Dart, Swift, Kotlin, and C++. `rename` and `refs` work in Rust only.
 
 ## Selection steps
 
@@ -124,6 +124,7 @@ file("src/old.rs") | delete
 | `count` | The number of places and files |
 | `context`, `context("all")` | For up to 8 Rust symbols: the code, the types and the functions that it uses, its uses, and the tests that reach it. A match stands for the symbol around it |
 | `test` | Runs the tests that reach the selected symbols |
+| `peek`, `peek(value, ...)` | Values of the code while its tests run |
 
 ```hcode
 file("src/main.rs") | lines(5, 20)
@@ -180,8 +181,48 @@ test("all")
 - If no test reaches the code, the answer says `NOTHING RAN`. That is not a success.
 - If a trait or a macro calls a method, the uses of its type count. If the search arrives at `main`, the tests that start the program count.
 - The search for tests has limits, and it does not see all calls through macros or function pointers. Before a release, use `test("all")`.
-- `test` needs `run`, because it runs code. It works for Rust only.
+- `test` needs `run`, because it runs code. It works for Rust. For C++, see the next section.
 
+## C++
+
+```hcode
+sym("Store::load") | body | replace("return a;")
+test("load")
+test("size")
+```
+
+- The project needs CMake and a `compile_commands.json`, in the directory of the project or in its `build`. To make it: `cmake -S . -B build -DCMAKE_EXPORT_COMPILE_COMMANDS=ON`. Without it, there is only a syntax check, and the answer says so.
+- After a change, the compiler reads the changed files and all files that include them. It does not link.
+- `test` alone cannot find the tests that reach C++ code. Name the tests of `ctest`, one in each statement, or use `test("all")`. This also builds the project.
+- If a function has a declaration and one definition, `sym` selects the definition. For the declaration, use the path of the header: `sym("src/store.h::Store::load")`.
+- Overloads have one name. Select one with a part of its first line: `find("add(float a) {", "src/store.cpp") | up`.
+- `context`, `refs`, `rename`, `map`, and `peek` do not know the links of C++ code.
+
+## Peek
+
+`test` says that something is wrong. `peek` shows why. It puts a probe in the code, runs the tests that reach it, and takes the probe out again.
+
+```hcode
+find("helper(i)") | peek
+```
+
+```hcode
+find("sum += ") | peek("sum", "i.size")
+sym("Store::total") | peek("items.len()")
+```
+
+```text
+tests::adds: passed
+  src/store.rs:12 helper(i) = 2
+  src/store.rs:12 helper(i) = 3
+```
+
+- Without a value, it shows the result of the selected expression, each time that it runs.
+- With values, it shows them before the selected line runs. If you select a full call, it is right before this call, also in a closure. After `sym`, it is at the start of the function.
+- It runs the 5 closest tests, each one alone. To select a test, add `sym("its name") | test` to the script.
+- A value needs `Debug`. If it has none, look at a part of it.
+- A script with `peek` cannot change code. To look into a change that breaks a test, write it with the check mode `report`, use `peek`, and then `undo` or repair it.
+- It needs `run`, because it runs code. The files are the same after it.
 ## Guard
 
 If a script removes a test or a different symbol, and its text does not have the name, the answer starts with `guard:`. A test that has no `#[test]` now, or a new `#[ignore]`, is in the list too. The change stays. Use `undo` if you did not want it.

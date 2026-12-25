@@ -1,0 +1,12 @@
+{
+  "name": "hcode",
+  "description": "The code editor of the agent",
+  "owner": { "name": "hcode" },
+  "plugins": [
+    {
+      "name": "hcode",
+      "source": "./plugin",
+      "description": "Your own editor: one script selects, changes, checks, and tests code. All of it stays, or none"
+    }
+  ]
+}

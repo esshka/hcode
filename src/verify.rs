@@ -8,9 +8,12 @@ use anchor_mcp::store::Workspace;
 
 use crate::check::{self, CompileError, Verdict, compare, workspace_of};
 use crate::commit::{Failure, Transaction, commit};
+use crate::cpp::{self, Units};
+use crate::links::Test;
+use crate::peek::{clean, rows};
 use crate::rust::Rust;
 use crate::session::Mode;
-use crate::testing::{Group, Outcome, Plan, by_workspace, is_same, name_of, test};
+use crate::testing::{Group, Outcome, Plan, alone, by_workspace, is_same, name_of, test};
 
 const MAX_ERRORS: usize = 10;
 const MAX_FAILED: usize = 5;
@@ -50,20 +53,84 @@ impl Verify<'_> {
         Ok((rows, outcome))
     }
 
+    /// Runs each test alone with the probes in the code, and takes them out again.
+    pub fn peek(
+        &mut self,
+        t: &Transaction,
+        names: &[String],
+        tests: &[Test],
+    ) -> Result<Vec<String>, Failure> {
+        if self.no_exec {
+            let what = "`peek` is off, because hcode runs with --no-exec";
+            return Err(Failure::Rejected(what.into()));
+        }
+        if tests.is_empty() {
+            let what = "`peek` needs a test that reaches this code, and there is none";
+            return Err(Failure::Rejected(what.into()));
+        }
+        self.write(t)?;
+        let rows: Result<Vec<_>, String> = tests.iter().map(|t| self.peek_one(t, names)).collect();
+        self.take_back(t)?;
+        rows.map(|r| r.concat()).map_err(Failure::Rejected)
+    }
+
+    fn peek_one(&self, test: &Test, names: &[String]) -> Result<Vec<String>, String> {
+        let root = workspace_of(&test.path).ok_or("the test is not in a Cargo project")?;
+        let (outcome, text) = alone(&root, test, self.limit).map_err(|e| {
+            // The messages of the check have the place and the code.
+            match check::check(&root, self.limit) {
+                Ok(mut errors) if !errors.is_empty() => {
+                    errors.iter_mut().for_each(|e| e.source = clean(&e.source));
+                    let title = match () {
+                        _ if errors.iter().any(|e| e.message.contains("Debug")) => {
+                            "the code does not compile with `peek`: a value needs `Debug`. Look at a part of it"
+                        }
+                        _ if errors.iter().any(|e| e.code == "E0425") => {
+                            "the code does not compile with `peek`: a value does not exist there. For a value in a closure, select the full call that uses it: find(\"f(x)\") | peek(\"x\")"
+                        }
+                        _ => {
+                            "the code does not compile with `peek`. Without a value, it moves the result: peek(\"value\") only looks at it"
+                        }
+                    };
+                    self.list(title.into(), &errors).join("\n")
+                }
+                _ => e,
+            }
+        })?;
+        let state = match (outcome.failed.values().next(), outcome.passed.is_empty()) {
+            (Some(text), _) => format!("FAILED\n    {}", text.replace('\n', "\n    ")),
+            (None, true) => "did not run".into(),
+            (None, false) => "passed".into(),
+        };
+        let mut out = vec![format!("{}: {state}", name_of(test))];
+        let rows = rows(names, &text);
+        if rows.is_empty() {
+            out.push("  this code did not run".into());
+        }
+        out.extend(rows.iter().map(|r| format!("  {r}")));
+        Ok(out)
+    }
     fn tested(&mut self, t: &Transaction, plan: &Plan) -> Result<(Vec<String>, Outcome), Failure> {
         let cut = match plan.is_cut {
             true => ". There can be more: the search for tests stopped at its limit",
             false => "",
         };
-        if !plan.is_all && plan.tests.is_empty() {
+        if !plan.is_all && plan.tests.is_empty() && plan.names.is_empty() {
             let what = format!("test: NOTHING RAN, because no test reaches this code{cut}");
             return Ok((vec![what], Outcome::default()));
         }
         let mut roots = check::workspaces(t);
-        if roots.is_empty() {
-            roots.extend(workspace_of(&self.ws.cwd.join("any")));
+        let mut builds = cpp::builds(t);
+        if roots.is_empty() && builds.is_empty() {
+            let here = self.ws.cwd.join("any");
+            roots.extend(workspace_of(&here));
+            builds.extend(cpp::build_of(&here));
         }
-        let groups = by_workspace(plan, &roots);
+        let groups = by_workspace(plan, &roots, &builds);
+        if groups.is_empty() {
+            let what = "test: NOTHING RAN, because there is no Cargo project and no CMake build with compile_commands.json";
+            return Ok((vec![what.into()], Outcome::default()));
+        }
         let is_strict = self.mode == Mode::Strict && !t.files.is_empty();
         let mut result = Outcome::default();
         for (root, group) in &groups {
@@ -100,9 +167,10 @@ impl Verify<'_> {
             let title = format!("test: {} FAILED", result.failed.len());
             rows.extend(failures(title, result.failed.iter()));
         }
-        let what = match plan.is_all {
-            true => "of all tests",
-            false => "of the tests that reach this code",
+        let what = match (plan.is_all, plan.names.is_empty()) {
+            (true, _) => "of all tests",
+            (_, true) => "of the tests that reach this code",
+            _ => "of the tests in the script",
         };
         let ignored = match result.ignored {
             0 => String::new(),
@@ -114,7 +182,8 @@ impl Verify<'_> {
             let mut all = result.passed.iter().chain(result.failed.keys());
             all.any(|n| is_same(n, name))
         };
-        let missing: Vec<String> = plan.tests.iter().map(name_of).filter(|n| !ran(n)).collect();
+        let names = plan.tests.iter().map(name_of).chain(plan.names.clone());
+        let missing: Vec<String> = names.filter(|n| !ran(n)).collect();
         if !missing.is_empty() {
             rows.push(format!("test: did not run: {}", missing.join(", ")));
         }
@@ -145,25 +214,49 @@ impl Verify<'_> {
 
     /// Writes the transaction and checks it. In the mode `strict`, a bad one does not stay.
     fn checked(&mut self, t: &Transaction) -> Result<Vec<String>, Failure> {
-        let (mode, limit) = (self.mode, self.limit);
         self.write(t)?;
         if self.no_exec {
             return Ok(vec![
                 "check: none, because hcode runs with --no-exec".into(),
             ]);
         }
-        if mode == Mode::Off {
+        if self.mode == Mode::Off {
             return Ok(vec!["check: off".into()]);
         }
         let all = check::workspaces(t);
-        if all.is_empty() {
-            return Ok(vec![
-                "check: none, no Rust code of a Cargo project changed".into(),
-            ]);
-        }
-        match (check_all(&all, limit), mode) {
+        let units = match cpp::units(t, |p| self.ws.show(p)) {
+            Ok(units) => units,
+            Err(e) => {
+                self.take_back(t)?;
+                return Err(Failure::Rejected(format!("{e}\n{OTHER_MODES}")));
+            }
+        };
+        let mut rows = match all.is_empty() && units.is_empty() {
+            true if units.notes.is_empty() => {
+                vec!["check: none, no Rust code of a Cargo project changed".into()]
+            }
+            true => Vec::new(),
+            false => self.compiled(t, &all, &units)?,
+        };
+        rows.extend(units.notes);
+        Ok(rows)
+    }
+
+    fn compiled(
+        &mut self,
+        t: &Transaction,
+        all: &BTreeSet<PathBuf>,
+        units: &Units,
+    ) -> Result<Vec<String>, Failure> {
+        match (check_all(all, units, self.limit), self.mode) {
             (Ok(errors), _) if errors.is_empty() => {
-                Ok(vec!["check: passed, the code and its tests compile".into()])
+                let cpp = format!("{} C++ files compile", units.len());
+                let what = match (all.is_empty(), units.is_empty()) {
+                    (true, _) => cpp,
+                    (_, true) => "the code and its tests compile".into(),
+                    _ => format!("the code and its tests compile, and {cpp}"),
+                };
+                Ok(vec![format!("check: passed, {what}")])
             }
             (Ok(errors), Mode::Report) => {
                 let title = format!("check: {} compiler errors", errors.len());
@@ -174,7 +267,7 @@ impl Verify<'_> {
                 self.take_back(t)?;
                 Err(Failure::Rejected(format!("{e}\n{OTHER_MODES}")))
             }
-            (Ok(errors), _) => self.compared(t, errors, &all, limit),
+            (Ok(errors), _) => self.compared(t, errors, all, units),
         }
     }
 
@@ -183,10 +276,10 @@ impl Verify<'_> {
         t: &Transaction,
         errors: Vec<CompileError>,
         all: &BTreeSet<PathBuf>,
-        limit: Duration,
+        units: &Units,
     ) -> Result<Vec<String>, Failure> {
         self.take_back(t)?;
-        let before = check_all(all, limit)
+        let before = check_all(all, units, self.limit)
             .map_err(|e| Failure::Rejected(format!("the check of the old code: {e}")))?;
         match compare(&before, errors) {
             Verdict::Reject(new) => {
@@ -215,7 +308,7 @@ impl Verify<'_> {
             let files = t.files.iter().map(|f| self.ws.show(&f.path));
             let files: Vec<String> = files.collect();
             Failure::Failed(format!(
-                "the check did not pass, and the old files cannot come back: {e}\nLook at these files: {}",
+                "the old files cannot come back: {e}\nLook at these files: {}",
                 files.join(", ")
             ))
         })
@@ -260,8 +353,12 @@ fn failures<'f>(
     rows
 }
 
-fn check_all(roots: &BTreeSet<PathBuf>, limit: Duration) -> Result<Vec<CompileError>, String> {
-    let mut all = Vec::new();
+fn check_all(
+    roots: &BTreeSet<PathBuf>,
+    units: &Units,
+    limit: Duration,
+) -> Result<Vec<CompileError>, String> {
+    let mut all = cpp::check(units, limit)?;
     for root in roots {
         all.extend(check::check(root, limit)?);
     }

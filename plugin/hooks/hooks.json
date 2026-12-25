@@ -1,0 +1,25 @@
+{
+  "description": "Reminds the agent of its editor. It blocks nothing.",
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "cat \"${CLAUDE_PLUGIN_ROOT}/hooks/session.json\""
+          }
+        ]
+      }
+    ],
+    "SubagentStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "sed s/SessionStart/SubagentStart/ \"${CLAUDE_PLUGIN_ROOT}/hooks/session.json\""
+          }
+        ]
+      }
+    ]
+  }
+}
