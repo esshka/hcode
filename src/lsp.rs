@@ -13,26 +13,40 @@ use serde_json::{Value, json};
 const CONTENT_MODIFIED: i64 = -32801;
 const SERVER_CANCELLED: i64 = -32802;
 
+/// A language server.
+pub struct Program {
+    pub name: &'static str,
+    pub args: Vec<String>,
+    /// The name of the language in the protocol.
+    pub language: &'static str,
+    /// It reads the project only after the first open file.
+    pub needs_file: bool,
+}
 pub struct Client {
     process: Child,
     input: ChildStdin,
     messages: Receiver<Value>,
     next_id: u64,
     is_ready: bool,
+    language: &'static str,
     /// The open files, with the last text that the server got.
     open: HashMap<PathBuf, (u64, String)>,
+    /// The last version of each file that `clangd` has in its index, by URI.
+    checked: HashMap<String, u64>,
 }
 
 impl Client {
     /// Starts the server and waits until it knows the project.
-    pub fn start(program: &str, root: &Path, limit: Duration) -> Result<Client, String> {
-        let mut process = Command::new(program)
+    pub fn start(program: &Program, root: &Path, limit: Duration) -> Result<Client, String> {
+        let name = program.name;
+        let mut process = Command::new(name)
+            .args(&program.args)
             .current_dir(root)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .spawn()
-            .map_err(|e| format!("cannot start {program}: {e}"))?;
+            .map_err(|e| format!("cannot start {name}: {e}"))?;
         let input = process.stdin.take().ok_or("no stdin")?;
         let output = process.stdout.take().ok_or("no stdout")?;
         let (send, messages) = channel();
@@ -50,7 +64,9 @@ impl Client {
             messages,
             next_id: 0,
             is_ready: false,
+            language: program.language,
             open: HashMap::new(),
+            checked: HashMap::new(),
         };
         let end = Instant::now() + limit;
         let resources = json!(["create", "rename", "delete"]);
@@ -61,6 +77,10 @@ impl Client {
                 "rootUri": to_uri(root),
                 "capabilities": {
                     "general": {"positionEncodings": ["utf-8"]},
+                    // The name in versions of `clangd` that are older than the standard one.
+                    "offsetEncoding": ["utf-8"],
+                    "window": {"workDoneProgress": program.needs_file},
+                    "textDocument": {"publishDiagnostics": {"versionSupport": true}},
                     "workspace": {"workspaceEdit": {
                         "documentChanges": true,
                         "resourceOperations": resources,
@@ -74,11 +94,17 @@ impl Client {
             }),
             end,
         )?;
-        if result["capabilities"]["positionEncoding"] != "utf-8" {
-            return Err(format!("{program} does not support UTF-8 positions"));
+        let encodings = [
+            &result["capabilities"]["positionEncoding"],
+            &result["offsetEncoding"],
+        ];
+        if encodings.iter().all(|e| **e != "utf-8") {
+            return Err(format!("{name} does not support UTF-8 positions"));
         }
         client.notify("initialized", json!({}))?;
-        client.wait_ready(end)?;
+        if !program.needs_file {
+            client.wait_ready(end)?;
+        }
         Ok(client)
     }
 
@@ -96,8 +122,20 @@ impl Client {
 
     /// One message that is not an answer to a request of this client.
     fn handle(&mut self, message: &Value) -> Result<(), String> {
-        if message["method"] == "experimental/serverStatus" {
-            self.is_ready = message["params"]["quiescent"] == true;
+        let params = &message["params"];
+        match message["method"].as_str() {
+            Some("experimental/serverStatus") => self.is_ready = params["quiescent"] == true,
+            Some("$/progress") if params["token"] == "backgroundIndexProgress" => {
+                self.is_ready = params["value"]["kind"] == "end";
+            }
+            Some("textDocument/publishDiagnostics") => {
+                if let (Some(uri), Some(version)) =
+                    (params["uri"].as_str(), params["version"].as_u64())
+                {
+                    self.checked.insert(uri.to_string(), version);
+                }
+            }
+            _ => {}
         }
         if let (Some(id), Some(method)) = (message.get("id"), message["method"].as_str()) {
             let count = message["params"]["items"].as_array().map_or(0, Vec::len);
@@ -192,7 +230,7 @@ impl Client {
             None => self.notify(
                 "textDocument/didOpen",
                 json!({"textDocument": {
-                    "uri": uri, "languageId": "rust", "version": version, "text": text,
+                    "uri": uri, "languageId": self.language, "version": version, "text": text,
                 }}),
             )?,
             Some(_) => self.notify(
@@ -213,10 +251,25 @@ impl Client {
             return Ok(());
         }
         let uri = to_uri(path);
+        self.checked.remove(&uri);
         self.notify(
             "textDocument/didClose",
             json!({"textDocument": {"uri": uri}}),
         )
+    }
+
+    /// Waits until the index of `clangd` has the last text of each open file.
+    pub fn wait_checked(&mut self, limit: Duration) -> Result<(), String> {
+        let end = Instant::now() + limit;
+        let open = self.open.iter();
+        let wanted: Vec<(String, u64)> = open.map(|(p, (v, _))| (to_uri(p), *v)).collect();
+        for (uri, version) in wanted {
+            while self.checked.get(&uri).is_none_or(|v| *v < version) {
+                let message = self.receive(end)?;
+                self.handle(&message)?;
+            }
+        }
+        Ok(())
     }
 
     pub fn is_open(&self, path: &Path) -> bool {
@@ -331,10 +384,18 @@ mod tests {
         assert_eq!(to_uri(Path::new(r"C:\a")), "file:///C:/a");
     }
 
+    fn program(name: &'static str) -> Program {
+        Program {
+            name,
+            args: Vec::new(),
+            language: "rust",
+            needs_file: false,
+        }
+    }
     #[test]
     fn a_missing_program_is_an_error() {
         let limit = Duration::from_secs(1);
-        let e = Client::start("no-such-server", Path::new("/"), limit)
+        let e = Client::start(&program("no-such-server"), Path::new("/"), limit)
             .err()
             .unwrap();
         assert!(e.contains("cannot start no-such-server"), "{e}");
@@ -343,7 +404,9 @@ mod tests {
     #[test]
     fn a_program_that_stops_is_an_error() {
         let limit = Duration::from_secs(20);
-        let e = Client::start("true", Path::new("/"), limit).err().unwrap();
+        let e = Client::start(&program("true"), Path::new("/"), limit)
+            .err()
+            .unwrap();
         assert!(e.contains("stopped"), "{e}");
     }
 }

@@ -323,7 +323,7 @@ fn search(
     Ok(all.collect())
 }
 
-/// A step that changes the selection only. `refs` is in `rust.rs`.
+/// A step that changes the selection only. `refs` is in `servers.rs`.
 pub fn narrow(overlay: &mut Overlay, from: Selection, step: &Step) -> Result<Selection, String> {
     let many = from.many;
     match step {

@@ -5,18 +5,21 @@ use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
 use anchor_mcp::doc::Doc;
+use anchor_mcp::lang::Lang;
 use regex::Regex;
 
 use crate::change::is_rust;
+use crate::cpp::{self, is_cpp};
 use crate::overlay::Overlay;
-use crate::rust::Rust;
 use crate::seen::sums;
 use crate::select::{Kind, Place, Sym, around, place_of, text_of};
+use crate::servers::Servers;
 
 const MAX_SYMBOLS: usize = 8;
 /// The search for tests goes from caller to caller.
 const MAX_LEVELS: usize = 12;
 const MAX_VISITS: usize = 500;
+pub const NO_CPP_TESTS: &str = "`test` cannot find the tests that reach C++ code. Name them, one in each statement: test(\"name\"), or run all: test(\"all\")";
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Test {
@@ -48,6 +51,21 @@ pub fn symbol(p: &Place) -> Option<&Sym> {
     }
 }
 
+/// The languages with a server that knows the links.
+pub fn has_links(path: &Path) -> bool {
+    is_rust(path) || is_cpp(path)
+}
+
+/// In C++, a function can have a declaration in a header and its code in a different file.
+pub fn is_other_half(a: &Place, b: &Place) -> bool {
+    let (Some(x), Some(y)) = (symbol(a), symbol(b)) else {
+        return false;
+    };
+    // A namespace can be around one of them only, with `using namespace` in the other file.
+    let ends = |long: &Sym, short: &Sym| long.full.ends_with(&format!("::{}", short.full));
+    let is_same = x.full == y.full || ends(x, y) || ends(y, x);
+    is_cpp(&a.path) && is_cpp(&b.path) && is_same && x.body.is_some() != y.body.is_some()
+}
 /// `type`, `value`, or `container`, and the signature.
 pub fn declaration(doc: &Doc, s: &Sym) -> (&'static str, String) {
     static KIND: LazyLock<Regex> = LazyLock::new(|| {
@@ -56,6 +74,7 @@ pub fn declaration(doc: &Doc, s: &Sym) -> (&'static str, String) {
     let end = s.body.as_ref().map_or(s.node.end, |b| b.start);
     let head = &doc.text[s.node.start..end];
     let kind = match KIND.find(head).map(|m| m.as_str()) {
+        _ if doc.lang == Some(Lang::Cpp) => cpp::kind(doc, &s.node),
         Some("struct" | "enum" | "union" | "trait" | "type") => "type",
         Some("mod" | "impl") => "container",
         _ => "value",
@@ -79,10 +98,10 @@ pub fn targets(overlay: &mut Overlay, places: &[Place]) -> Result<Vec<Place>, St
             Kind::Symbol(_) => Some(p.clone()),
             _ => around(&p.path, &doc, doc.line_at(p.span.start)),
         };
-        all.extend(found.filter(|f| is_rust(&f.path) && !all.iter().any(|a| key(a) == key(f))));
+        all.extend(found.filter(|f| has_links(&f.path) && !all.iter().any(|a| key(a) == key(f))));
     }
     if all.is_empty() {
-        return Err("`context` needs Rust symbols, or matches in them".into());
+        return Err("`context` needs symbols of Rust or C++, or matches in them".into());
     }
     let mut code = Vec::new();
     for p in &all {
@@ -128,7 +147,14 @@ pub fn changed(overlay: &Overlay) -> Vec<Place> {
 }
 
 /// The tests that reach these symbols, also through other functions. A symbol can be a test.
-pub fn tests(overlay: &mut Overlay, rust: &mut Rust, symbols: &[Place]) -> Result<Tests, String> {
+pub fn tests(
+    overlay: &mut Overlay,
+    servers: &mut Servers,
+    symbols: &[Place],
+) -> Result<Tests, String> {
+    if symbols.iter().any(|p| is_cpp(&p.path)) {
+        return Err(NO_CPP_TESTS.into());
+    }
     let mut out = Tests::default();
     let mut known: HashSet<Key> = HashSet::new();
     let start = symbols.iter().map(|p| (p.clone(), 0));
@@ -157,8 +183,8 @@ pub fn tests(overlay: &mut Overlay, rust: &mut Rust, symbols: &[Place]) -> Resul
             continue;
         }
         let mut uses = match level {
-            0 => rust.refs(overlay, &p)?,
-            _ => rust.refs_again(overlay, &p)?,
+            0 => servers.refs(overlay, &p)?,
+            _ => servers.refs_again(overlay, &p)?,
         };
         uses.extend(uses_of_helper(overlay, &p.path, &s.name)?);
         if s.full == "main" {
@@ -171,7 +197,7 @@ pub fn tests(overlay: &mut Overlay, rust: &mut Rust, symbols: &[Place]) -> Resul
             from.extend(user.filter(|f| key(f) != key(&p)));
         }
         if from.is_empty() && is_value {
-            from = owners_of(overlay, rust, &p)?;
+            from = owners_of(overlay, servers, &p)?;
             owners.extend(from.iter().map(key));
         }
         queue.extend(from.into_iter().map(|f| (f, level + 1)));
@@ -182,7 +208,11 @@ pub fn tests(overlay: &mut Overlay, rust: &mut Rust, symbols: &[Place]) -> Resul
 
 /// A trait or a macro calls a method that nobody calls by name. Then the uses of its type, and of
 /// its trait, are the uses of the method.
-fn owners_of(overlay: &mut Overlay, rust: &mut Rust, method: &Place) -> Result<Vec<Place>, String> {
+fn owners_of(
+    overlay: &mut Overlay,
+    servers: &mut Servers,
+    method: &Place,
+) -> Result<Vec<Place>, String> {
     let Some(s) = symbol(method) else {
         return Ok(Vec::new());
     };
@@ -201,7 +231,7 @@ fn owners_of(overlay: &mut Overlay, rust: &mut Rust, method: &Place) -> Result<V
         kind: Kind::Text,
     };
     let mut out = Vec::new();
-    for p in rust.definitions(overlay, &head)? {
+    for p in servers.definitions(overlay, &head)? {
         let doc = overlay.doc(&p.path)?;
         let is_type = symbol(&p).is_some_and(|s| declaration(&doc, s).0 == "type");
         out.extend(is_type.then_some(p));

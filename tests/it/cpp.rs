@@ -31,7 +31,7 @@ public:
     void add(float a);
 };
 ";
-const STORE: &str = "\
+pub const STORE: &str = "\
 #include \"store.h\"
 
 int Store::load(int a) const {
@@ -66,7 +66,7 @@ int main(int, char** argv) {
 }
 ";
 
-fn files() -> Bed {
+pub fn files() -> Bed {
     Bed::new(&[
         ("CMakeLists.txt", CMAKE),
         (".gitignore", "/build\n"),
@@ -77,7 +77,7 @@ fn files() -> Bed {
     ])
 }
 
-fn project() -> Bed {
+pub fn project() -> Bed {
     let bed = files();
     let mut cmake = Command::new("cmake");
     cmake.args([

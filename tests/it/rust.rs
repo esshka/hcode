@@ -191,7 +191,7 @@ fn rust_only() {
     let mut bed = Bed::new(&[("a.py", "def f():\n    pass\n"), ("b.rs", "fn g() {}\n")]);
     has(
         &bed.rejected(r#"sym("f") | rename("g")"#),
-        &["for Rust only", "`sub(old, new)`"],
+        &["for Rust and C++ only", "`sub(old, new)`"],
     );
     has(
         &bed.rejected(r#"sym("g") | rename("h")"#),

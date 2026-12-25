@@ -133,7 +133,7 @@ fn all_that_a_change_needs() {
     );
     has(
         &bed.look(r#"file("Cargo.toml") | context"#).unwrap_err(),
-        &["needs Rust symbols"],
+        &["needs symbols of Rust or C++"],
     );
 }
 

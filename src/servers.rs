@@ -1,4 +1,4 @@
-//! `rename` and `refs` with `rust-analyzer`.
+//! `rename`, `refs`, and definitions, with `rust-analyzer` for Rust and `clangd` for C++.
 
 use std::collections::{BTreeMap, HashSet};
 use std::ops::Range;
@@ -12,7 +12,9 @@ use serde_json::{Value, json};
 
 use crate::change::is_rust;
 use crate::check::workspace_of;
-use crate::lsp::{Client, from_uri, to_uri};
+use crate::clangd::{self, Files, drop_old};
+use crate::cpp::{NO_DATABASE, database, is_cpp};
+use crate::lsp::{Client, Program, from_uri, to_uri};
 use crate::overlay::Overlay;
 use crate::select::{Kind, Place, around};
 
@@ -20,10 +22,19 @@ const LIMIT: Duration = Duration::from_secs(120);
 /// Each round opens the files of the last answer. More rounds than this are an error.
 const MAX_ROUNDS: usize = 5;
 
-pub struct Rust {
+struct Running {
+    root: PathBuf,
+    client: Client,
+    /// C++ only: the files when the server started, and the directory of the build.
+    files: Files,
+    build: Option<PathBuf>,
+}
+
+pub struct Servers {
     is_off: bool,
-    server: Option<(PathBuf, Client)>,
-    /// Files that `hcode` wrote after the last request.
+    rust: Option<Running>,
+    cpp: Option<Running>,
+    /// Files that `hcode` wrote after the last request, for `rust-analyzer`.
     written: Vec<PathBuf>,
 }
 
@@ -34,18 +45,26 @@ pub struct Rename {
     pub moves: Vec<(PathBuf, PathBuf)>,
 }
 
-impl Rust {
-    pub fn new(is_off: bool) -> Rust {
-        Rust {
+impl Servers {
+    pub fn new(is_off: bool) -> Servers {
+        Servers {
             is_off,
-            server: None,
+            rust: None,
+            cpp: None,
             written: Vec::new(),
         }
     }
 
     pub fn wrote(&mut self, paths: impl Iterator<Item = PathBuf>) {
-        if self.server.is_some() {
+        if self.rust.is_some() {
             self.written.extend(paths);
+        }
+    }
+
+    fn running(&mut self, path: &Path) -> &mut Option<Running> {
+        match is_cpp(path) {
+            true => &mut self.cpp,
+            false => &mut self.rust,
         }
     }
 
@@ -70,19 +89,19 @@ impl Rust {
                 let (from, to) = (path("oldUri"), path("newUri"));
                 out.moves
                     .push((from.ok_or("bad path")?, to.ok_or("bad path")?));
-            } else if let Some(path) = change["textDocument"]["uri"].as_str().and_then(from_uri) {
-                let doc = overlay.doc(&path)?;
-                let edits = change["edits"].as_array().into_iter().flatten();
-                let edits = edits.map(|e| {
-                    let text = e["newText"].as_str().unwrap_or_default().to_string();
-                    Ok((bytes(&doc, &e["range"])?, text))
-                });
-                let edits: Vec<_> = edits.collect::<Result<_, String>>()?;
-                out.edits.entry(path).or_default().extend(edits);
             }
         }
+        for (path, edits) in file_edits(&answer) {
+            let doc = overlay.doc(&path)?;
+            let edits = edits.as_array().into_iter().flatten().map(|e| {
+                let text = e["newText"].as_str().unwrap_or_default().to_string();
+                Ok((bytes(&doc, &e["range"])?, text))
+            });
+            let edits: Vec<_> = edits.collect::<Result<_, String>>()?;
+            out.edits.entry(path).or_default().extend(edits);
+        }
         if out.edits.is_empty() && out.moves.is_empty() {
-            return Err("rust-analyzer found nothing to rename there".into());
+            return Err("the language server found nothing to rename there".into());
         }
         Ok(out)
     }
@@ -90,6 +109,7 @@ impl Rust {
     /// All uses, without the declaration. Files that the script cannot open are not in it.
     pub fn refs(&mut self, overlay: &mut Overlay, place: &Place) -> Result<Vec<Place>, String> {
         let (_, at) = target(overlay, place, "refs")?;
+        is_on_disk(overlay, &place.path)?;
         self.prepare(overlay, &place.path)?;
         self.uses(overlay, &place.path, at)
     }
@@ -124,12 +144,22 @@ impl Rust {
     ) -> Result<Vec<Place>, String> {
         static NAME: LazyLock<Regex> =
             LazyLock::new(|| Regex::new(r"\b[A-Za-z_]\w*").expect("a valid pattern"));
+        is_on_disk(overlay, &place.path)?;
         self.prepare(overlay, &place.path)?;
         let doc = overlay.doc(&place.path)?;
         let mut out: Vec<Place> = Vec::new();
+        // For a word in a comment, `clangd` guesses.
+        let is_name = |at: usize| {
+            let root = doc.parsed().map(|p| p.root());
+            let node = root.and_then(|r| r.descendant_for_byte_range(at, at + 1));
+            node.is_some_and(|n| n.kind().ends_with("identifier"))
+        };
         let names = NAME.find_iter(&doc.text[place.span.clone()]);
         for name in names.filter(|n| n.as_str() != "self") {
             let at = place.span.start + name.start();
+            if is_cpp(&place.path) && !is_name(at) {
+                continue;
+            }
             let method = "textDocument/definition";
             for found in self.locations(overlay, &place.path, at, method, json!({}))? {
                 let doc = overlay.doc(&found.path)?;
@@ -151,11 +181,16 @@ impl Rust {
         method: &str,
         extra: Value,
     ) -> Result<Vec<Place>, String> {
-        let root = self.server.as_ref().map(|(r, _)| r.clone());
+        let server = self.running(path).as_ref();
+        let root = server.map(|s| s.root.clone());
+        let build = server.and_then(|s| s.build.clone());
         let all = |a: &Value| -> Vec<(PathBuf, Value)> {
             let list = a.as_array().into_iter().flatten();
-            let place = |r: &Value| Some((from_uri(r["uri"].as_str()?)?, r["range"].clone()));
-            let inside = |p: &PathBuf| root.as_ref().is_some_and(|r| p.starts_with(r));
+            let place = |r: &Value| Some((real(from_uri(r["uri"].as_str()?)?), r["range"].clone()));
+            let inside = |p: &PathBuf| {
+                let is_built = build.as_ref().is_some_and(|b| p.starts_with(b));
+                !is_built && root.as_ref().is_some_and(|r| p.starts_with(r))
+            };
             list.filter_map(place).filter(|(p, _)| inside(p)).collect()
         };
         let paths = |a: &Value| all(a).into_iter().map(|(p, _)| p).collect();
@@ -183,29 +218,74 @@ impl Rust {
                 "`rename`, `refs`, and `context` are off, because hcode runs with --no-exec".into(),
             );
         }
+        if is_cpp(path) {
+            return self.prepare_cpp(overlay, path);
+        }
         let root = workspace_of(path)
             .ok_or_else(|| format!("{}: not in a Cargo project", overlay.show(path)))?;
-        if self.server.as_ref().is_none_or(|(r, _)| *r != root) {
-            self.server = None;
-            let client = Client::start("rust-analyzer", &root, LIMIT).map_err(|e| {
+        if self.rust.as_ref().is_none_or(|s| s.root != root) {
+            self.rust = None;
+            let program = Program {
+                name: "rust-analyzer",
+                args: Vec::new(),
+                language: "rust",
+                needs_file: false,
+            };
+            let client = Client::start(&program, &root, LIMIT).map_err(|e| {
                 format!("{e}. To install the server: rustup component add rust-analyzer")
             })?;
-            self.server = Some((root, client));
+            self.rust = Some(Running {
+                root,
+                client,
+                files: Files::new(),
+                build: None,
+            });
             self.written.clear();
         }
         let written = std::mem::take(&mut self.written);
-        let (_, client) = self.server.as_mut().ok_or("no language server")?;
-        let sent = send_texts(client, overlay, written);
-        self.keep(sent)
+        let server = self.rust.as_mut().ok_or("no language server")?;
+        let sent = send_texts(&mut server.client, overlay, written, is_rust);
+        self.keep(path, sent)
+    }
+
+    /// `clangd` does not look at files that change, so each state of the files needs a new start.
+    /// It keeps its index on the disk, and reads only what is new.
+    fn prepare_cpp(&mut self, overlay: &mut Overlay, path: &Path) -> Result<(), String> {
+        let (root, database) =
+            database(path).ok_or_else(|| format!("{}: {NO_DATABASE}", overlay.show(path)))?;
+        let files = clangd::files(&root, &database);
+        let is_same = |s: &Running| s.root == root && s.files == files;
+        if !self.cpp.as_ref().is_some_and(is_same) {
+            self.cpp = None;
+            drop_old(&root, &database, &files);
+            let client = Client::start(&clangd::program(&database), &root, LIMIT)
+                .map_err(|e| format!("{e}. `clangd` is a part of LLVM and of Xcode"))?;
+            let build = database.parent().filter(|b| *b != root);
+            self.cpp = Some(Running {
+                build: build.map(Path::to_path_buf),
+                root,
+                client,
+                files,
+            });
+        }
+        let server = self.cpp.as_mut().ok_or("no language server")?;
+        let sent = send_texts(&mut server.client, overlay, Vec::new(), is_cpp);
+        self.keep(path, sent)
     }
 
     /// A server that stopped or hangs must not get the next request.
-    fn keep<T>(&mut self, result: Result<T, String>) -> Result<T, String> {
-        let is_lost = |e: &String| e.contains("the language server");
-        if result.as_ref().is_err_and(is_lost) {
-            self.server = None;
+    fn keep<T>(&mut self, path: &Path, result: Result<T, String>) -> Result<T, String> {
+        let is_lost = |e: &String| {
+            e.contains("the language server is not") || e.contains("the language server stopped")
+        };
+        if !result.as_ref().is_err_and(is_lost) {
+            return result;
         }
-        result
+        *self.running(path) = None;
+        result.map_err(|e| match is_cpp(path) {
+            true => format!("{e}. `clangd` keeps the parts of its index that are ready: try again"),
+            false => e,
+        })
     }
 
     /// Sends the request until each file of the answer is open with the text of the script, so
@@ -220,7 +300,7 @@ impl Rust {
         paths: impl Fn(&Value) -> Vec<PathBuf>,
     ) -> Result<Value, String> {
         let result = self.rounds(overlay, path, at, method, extra, paths);
-        self.keep(result)
+        self.keep(path, result)
     }
 
     fn rounds(
@@ -232,13 +312,19 @@ impl Rust {
         extra: Value,
         paths: impl Fn(&Value) -> Vec<PathBuf>,
     ) -> Result<Value, String> {
-        let (_, client) = self.server.as_mut().ok_or("no language server")?;
+        let server = self.running(path).as_mut().ok_or("no language server")?;
+        let client = &mut server.client;
         let doc = overlay.doc(path)?;
         client.open(path, &doc.text)?;
         let line = doc.line_at(at);
         let mut params = extra;
         params["textDocument"] = json!({"uri": to_uri(path)});
         params["position"] = json!({"line": line, "character": at - doc.lines[line].start});
+        if is_cpp(path) {
+            // The other files are the same on the disk, or `prepare` opened them.
+            client.wait_checked(LIMIT)?;
+            return client.request(method, params, LIMIT);
+        }
         // A file that the script cannot open stays closed.
         let mut blocked: HashSet<PathBuf> = HashSet::new();
         for _ in 0..MAX_ROUNDS {
@@ -267,6 +353,7 @@ fn send_texts(
     client: &mut Client,
     overlay: &mut Overlay,
     written: Vec<PathBuf>,
+    is_own: impl Fn(&Path) -> bool,
 ) -> Result<(), String> {
     if !written.is_empty() {
         let kind = |p: &Path| if p.exists() { 2 } else { 3 };
@@ -281,7 +368,7 @@ fn send_texts(
     }
     let changed: Vec<PathBuf> = overlay
         .changed()
-        .filter(|(p, text)| is_rust(p) && text.is_some())
+        .filter(|(p, text)| is_own(p) && text.is_some())
         .map(|(p, _)| p.clone())
         .collect();
     for path in client.open_files().into_iter().chain(changed) {
@@ -293,18 +380,43 @@ fn send_texts(
     Ok(())
 }
 
-fn rename_paths(answer: &Value) -> Vec<PathBuf> {
-    let all = answer["documentChanges"].as_array().into_iter().flatten();
-    all.filter_map(|c| from_uri(c["textDocument"]["uri"].as_str()?))
+/// `clangd` gives the paths of the compile commands, which can have a symbolic link.
+fn real(path: PathBuf) -> PathBuf {
+    match is_cpp(&path) {
+        true => path.canonicalize().unwrap_or(path),
+        false => path,
+    }
+}
+
+/// The edits for each file. `rust-analyzer` and `clangd` use different forms.
+fn file_edits(answer: &Value) -> Vec<(PathBuf, &Value)> {
+    let path = |uri: &str| Some(real(from_uri(uri)?));
+    let list = answer["documentChanges"].as_array().into_iter().flatten();
+    let list = list.filter_map(|c| Some((path(c["textDocument"]["uri"].as_str()?)?, &c["edits"])));
+    let map = answer["changes"].as_object().into_iter().flatten();
+    list.chain(map.filter_map(|(uri, edits)| Some((path(uri)?, edits))))
         .collect()
+}
+
+fn rename_paths(answer: &Value) -> Vec<PathBuf> {
+    file_edits(answer).into_iter().map(|(p, _)| p).collect()
+}
+
+/// The index of `clangd` has the files on the disk. With other text, it would miss uses.
+fn is_on_disk(overlay: &Overlay, path: &Path) -> Result<(), String> {
+    match is_cpp(path) && overlay.changed().any(|(p, _)| is_cpp(p)) {
+        true => Err("for C++, this script must not change files before `refs`, `context`, or `map`. Use a new script for them".into()),
+        false => Ok(()),
+    }
 }
 
 /// The name of the symbol and its first byte.
 fn target(overlay: &mut Overlay, place: &Place, step: &str) -> Result<(String, usize), String> {
-    if !is_rust(&place.path) {
+    let is_cpp = is_cpp(&place.path);
+    if !is_rust(&place.path) && !is_cpp {
         let name = overlay.show(&place.path);
         return Err(format!(
-            "{name}: `{step}` is for Rust only. For a change of text, use `sub(old, new)`"
+            "{name}: `{step}` is for Rust and C++ only. For a change of text, use `sub(old, new)`"
         ));
     }
     let doc = overlay.doc(&place.path)?;
@@ -312,8 +424,15 @@ fn target(overlay: &mut Overlay, place: &Place, step: &str) -> Result<(String, u
         Kind::Symbol(s) => {
             let end = s.body.as_ref().map_or(s.node.end, |b| b.start);
             let head = &doc.text[s.node.start..end];
-            let at = word(head, &s.name)
-                .ok_or_else(|| format!("`{}` has no name for `{step}`", s.full))?;
+            let at = match is_cpp {
+                true => cpp_name(head, &s.name),
+                false => word(head, &s.name),
+            };
+            let at = at.ok_or_else(|| format!("`{}` has no name for `{step}`", s.full))?;
+            // `operator==` and `~Store` have uses, but no other name.
+            if is_cpp && step == "refs" {
+                return Ok((s.name.clone(), s.node.start + at));
+            }
             (s.name.clone(), s.node.start + at)
         }
         Kind::Text => (doc.text[place.span.clone()].to_string(), place.span.start),
@@ -332,9 +451,19 @@ fn target(overlay: &mut Overlay, place: &Place, step: &str) -> Result<(String, u
 
 /// The first place of a whole word.
 fn word(text: &str, name: &str) -> Option<usize> {
+    words(text, name).next()
+}
+
+/// In `Store::Store(int a)`, the name of the function is the second word.
+fn cpp_name(head: &str, name: &str) -> Option<usize> {
+    let is_called = |i: &usize| head[i + name.len()..].trim_start().starts_with('(');
+    words(head, name).find(is_called).or(word(head, name))
+}
+
+fn words<'t>(text: &'t str, name: &'t str) -> impl Iterator<Item = usize> + 't {
     let in_name = |c: Option<char>| c.is_some_and(|c| c.is_alphanumeric() || c == '_');
-    let mut all = text.match_indices(name).map(|(i, _)| i);
-    all.find(|i| {
+    let all = text.match_indices(name).map(|(i, _)| i);
+    all.filter(move |i| {
         let after = &text[i + name.len()..];
         !in_name(text[..*i].chars().next_back()) && !in_name(after.chars().next())
     })
@@ -350,6 +479,6 @@ fn bytes(doc: &Doc, range: &Value) -> Result<Range<usize>, String> {
     };
     match (at(&range["start"]), at(&range["end"])) {
         (Some(a), Some(b)) if a <= b => Ok(a..b),
-        _ => Err("rust-analyzer gave a place that is not in the file".into()),
+        _ => Err("the language server gave a place that is not in the file".into()),
     }
 }
