@@ -45,6 +45,7 @@ Do not read a file again after a change, and do not run `cargo check` or `cargo 
 | To change many places at once | `find("text") \| all \| replace("new")` |
 | To know that it is correct | `test`, or `test("all")` |
 | To know why it is wrong | `find("f(x)") \| peek`, or `peek("x")` on a line |
+| To know what code gives, without a test | `sym("f") \| eval("f(3)")` |
 | To go back | the tool `undo`, up to 100 scripts |
 | To see a change first | `run` with `dry_run`, then `again` |
 | To correct a rejected script | `again("old", "new")` |
@@ -98,12 +99,13 @@ The editor itself is yours too. If something in it slows you down, tell the user
 
 ## Limits
 
-- `rename`, `refs`, `context`, `peek`, and the links of `map` are for Rust only. The compiler check and `test` are for Rust, and for C++ with CMake. Everything else works in 11 languages, and text changes work in all text files.
+- `rename`, `refs`, `context`, `peek`, `eval`, and the links of `map` are for Rust only. The compiler check and `test` are for Rust, and for C++ with CMake. Everything else works in 11 languages, and text changes work in all text files.
 - In C++, the check does not link, and does not see a file that is not in `compile_commands.json`. After a change of `CMakeLists.txt`, only `test` makes this list again.
 - The grammar of C++ has false errors for some correct code, such as `return void((a = 1, b))`. So the compiler decides, and not the syntax check.
 - `make` on macOS compares full seconds. After a build, `test` waits for the next second. Without this, a script that was taken back left the old program there, and its test failed for the old code too.
 - `rename` does not change comments, documents, or code behind an inactive `cfg`. The answer lists where the old word stays.
 - `refs` and `context` leave out files that a deny rule blocks, and do not say so.
+- `eval` is not a live program: it compiles the crate each time, and keeps nothing between two calls. It does not work in `examples`, `benches`, and `build.rs`.
 - A broken test runs again with the old code, so a failure takes twice the time.
 - The check needs the new files on the disk. Other programs can see them for that time. If the server is killed then, the new files stay.
 - Cargo can change `Cargo.lock` during a check, and `undo` does not take that back. `undo` also leaves empty directories.

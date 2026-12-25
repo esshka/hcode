@@ -10,7 +10,7 @@ use crate::check::{self, CompileError, Verdict, compare, workspace_of};
 use crate::commit::{Failure, Transaction, commit};
 use crate::cpp::{self, Units};
 use crate::links::Test;
-use crate::peek::{clean, rows};
+use crate::peek::{Probes, clean, rows};
 use crate::rust::Rust;
 use crate::session::Mode;
 use crate::testing::{Group, Outcome, Plan, alone, by_workspace, is_same, name_of, test};
@@ -57,31 +57,35 @@ impl Verify<'_> {
     pub fn peek(
         &mut self,
         t: &Transaction,
-        names: &[String],
+        probes: &Probes,
         tests: &[Test],
     ) -> Result<Vec<String>, Failure> {
         if self.no_exec {
-            let what = "`peek` is off, because hcode runs with --no-exec";
+            let what = "`peek` and `eval` are off, because hcode runs with --no-exec";
             return Err(Failure::Rejected(what.into()));
         }
         if tests.is_empty() {
-            let what = "`peek` needs a test that reaches this code, and there is none";
+            let what = "`peek` needs a test that reaches this code, and there is none. To run it without a test, add a call: sym(\"f\") | eval(\"f(1)\")";
             return Err(Failure::Rejected(what.into()));
         }
         self.write(t)?;
-        let rows: Result<Vec<_>, String> = tests.iter().map(|t| self.peek_one(t, names)).collect();
+        let rows: Result<Vec<_>, String> = tests.iter().map(|t| self.peek_one(t, probes)).collect();
         self.take_back(t)?;
         rows.map(|r| r.concat()).map_err(Failure::Rejected)
     }
 
-    fn peek_one(&self, test: &Test, names: &[String]) -> Result<Vec<String>, String> {
-        let root = workspace_of(&test.path).ok_or("the test is not in a Cargo project")?;
+    fn peek_one(&self, test: &Test, probes: &Probes) -> Result<Vec<String>, String> {
+        let is_eval = probes.evals.contains(test);
+        let root = workspace_of(&test.path).ok_or("the code is not in a Cargo project")?;
         let (outcome, text) = alone(&root, test, self.limit).map_err(|e| {
             // The messages of the check have the place and the code.
             match check::check(&root, self.limit) {
                 Ok(mut errors) if !errors.is_empty() => {
                     errors.iter_mut().for_each(|e| e.source = clean(&e.source));
                     let title = match () {
+                        _ if is_eval => {
+                            "the code does not compile with `eval`. It sees the names of the module, and a value needs `Debug`"
+                        }
                         _ if errors.iter().any(|e| e.message.contains("Debug")) => {
                             "the code does not compile with `peek`: a value needs `Debug`. Look at a part of it"
                         }
@@ -99,12 +103,19 @@ impl Verify<'_> {
         })?;
         let state = match (outcome.failed.values().next(), outcome.passed.is_empty()) {
             (Some(text), _) => format!("FAILED\n    {}", text.replace('\n', "\n    ")),
+            (None, true) if is_eval => {
+                "did not run. The file is possibly not a module of the crate".into()
+            }
             (None, true) => "did not run".into(),
             (None, false) => "passed".into(),
         };
-        let mut out = vec![format!("{}: {state}", name_of(test))];
-        let rows = rows(names, &text);
-        if rows.is_empty() {
+        let name = match is_eval {
+            true => "eval".into(),
+            false => name_of(test),
+        };
+        let mut out = vec![format!("{name}: {state}")];
+        let rows = rows(&probes.names, &text);
+        if rows.is_empty() && !is_eval {
             out.push("  this code did not run".into());
         }
         out.extend(rows.iter().map(|r| format!("  {r}")));

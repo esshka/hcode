@@ -125,6 +125,7 @@ file("src/old.rs") | delete
 | `context`, `context("all")` | For up to 8 Rust symbols: the code, the types and the functions that it uses, its uses, and the tests that reach it. A match stands for the symbol around it |
 | `test` | Runs the tests that reach the selected symbols |
 | `peek`, `peek(value, ...)` | Values of the code while its tests run |
+| `eval(code, ...)` | The value of new code that runs in the module of the selection |
 
 ```hcode
 file("src/main.rs") | lines(5, 20)
@@ -223,6 +224,36 @@ tests::adds: passed
 - A value needs `Debug`. If it has none, look at a part of it.
 - A script with `peek` cannot change code. To look into a change that breaks a test, write it with the check mode `report`, use `peek`, and then `undo` or repair it.
 - It needs `run`, because it runs code. The files are the same after it.
+
+## Eval
+
+`eval` answers "what does `f(3)` give?" without a test. It puts a temporary test at the end of the module, runs it, and takes it out again.
+
+```hcode
+sym("Store::load") | eval("Store::default().load(3)")
+```
+
+```hcode
+sym("helper") | eval("helper(3)", "let a = helper(1); a + 1")
+find("n * 2") | peek("n")
+```
+
+```text
+eval: passed
+  src/store.rs:12 n = 3
+  helper(3) = 6
+  src/store.rs:12 n = 1
+  let a = helper(1); a + 1 = 3
+```
+
+- The selection only says in which module the code runs. There, it sees private functions too. `file("src/lib.rs") | eval(...)` is for the top of a file.
+- Each value is separate. For names that stay, put statements in one value, with an expression at the end.
+- With `peek` in the same script, the code of `eval` takes the place of the tests. So `peek` works for code that no test reaches.
+- A panic is the answer `FAILED` with its message, and the values after it do not run.
+- The value needs `Debug`. `await` does not work: start the runtime of the project in the code.
+- Each call compiles the crate again, and nothing stays between two calls. What the code does to files or to a network stays.
+- Like `peek`, it needs `run`, and its script cannot change code.
+
 ## Guard
 
 If a script removes a test or a different symbol, and its text does not have the name, the answer starts with `guard:`. A test that has no `#[test]` now, or a new `#[ignore]`, is in the list too. The change stays. Use `undo` if you did not want it.

@@ -19,7 +19,7 @@ use crate::format::format;
 use crate::guard::lost;
 use crate::memory::Memory;
 use crate::overlay::Overlay;
-use crate::peek::insert;
+use crate::peek::{Probes, insert};
 use crate::report::{changes, difference, render};
 use crate::rust::Rust;
 use crate::script::{Item, Output, Source, Step, parse};
@@ -30,6 +30,7 @@ use crate::verify::Verify;
 const DEFAULT_TIMEOUT: u64 = 300;
 const MAX_PEEK_TESTS: usize = 5;
 const PEEK_HINT: &str = "`find(\"expression\") | peek` needs a full expression, and peek(\"value\") a line where a statement can start";
+const EVAL_HINT: &str = "`eval` needs an expression, or statements with an expression at the end: eval(\"let x = f(1); x + 2\")";
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Deserialize, JsonSchema, ValueEnum)]
 #[serde(rename_all = "snake_case")]
@@ -177,15 +178,19 @@ impl Session {
         if !done.peeks.is_empty() {
             if overlay.changed().next().is_some() {
                 let what =
-                    "`peek` needs a script without changes. Write the change first, then peek";
+                    "`peek` and `eval` need a script without changes. Write the change first";
                 return Err(rejected(what.into()));
             }
-            let names = insert(&mut overlay, &done.peeks).map_err(rejected)?;
+            let probes = insert(&mut overlay, &done.peeks).map_err(rejected)?;
             let t = overlay.transaction();
             drop(overlay);
+            let hint = match probes.evals.is_empty() {
+                true => PEEK_HINT,
+                false => EVAL_HINT,
+            };
             check_syntax(&t, show, |_| false)
-                .map_err(|e| rejected(format!("the value does not fit there: {e}\n{PEEK_HINT}")))?;
-            return self.peek(p, done, &t, &names);
+                .map_err(|e| rejected(format!("the value does not fit there: {e}\n{hint}")))?;
+            return self.peek(p, done, &t, &probes);
         }
         let mut notes = std::mem::take(&mut done.notes);
         if !self.no_exec {
@@ -255,20 +260,25 @@ impl Session {
         p: &RunParams,
         done: Done,
         t: &Transaction,
-        names: &[String],
+        probes: &Probes,
     ) -> Result<String, Failure> {
         // `sym("name") | test` in the script selects the tests.
-        let mut tests = done.plan.map_or(done.near, |plan| plan.tests);
+        let mut tests = match done.plan {
+            Some(plan) => plan.tests,
+            None if probes.evals.is_empty() => done.near,
+            None => Vec::new(),
+        };
         let mut known = HashSet::new();
         tests.retain(|t| known.insert(t.clone()));
         let more = tests.len().saturating_sub(MAX_PEEK_TESTS);
         tests.truncate(MAX_PEEK_TESTS);
+        tests.splice(..0, probes.evals.iter().cloned());
         let mut head = match p.dry_run {
             true => {
                 let names: Vec<String> = tests.iter().map(name_of).collect();
-                vec![format!("dry run: `peek` would run {}", names.join(", "))]
+                vec![format!("dry run: would run {}", names.join(", "))]
             }
-            false => self.verify(p).peek(t, names, &tests)?,
+            false => self.verify(p).peek(t, probes, &tests)?,
         };
         if more > 0 {
             head.push(format!(
@@ -322,7 +332,12 @@ fn runs_code(item: &Item) -> Option<(&str, &Pos)> {
         return None;
     };
     let step = s.steps.last();
-    let step = step.filter(|c| matches!(c.what, Step::Output(Output::Test) | Step::Peek(_)));
+    let step = step.filter(|c| {
+        matches!(
+            c.what,
+            Step::Output(Output::Test) | Step::Peek(_) | Step::Eval(_)
+        )
+    });
     match s.source.what {
         Source::Test(_) => Some(("test", &s.source.pos)),
         _ => step.map(|c| (&*c.name, &c.pos)),
