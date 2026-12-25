@@ -117,8 +117,10 @@ fn rustfmt(text: &str, path: &Path, edition: &str) -> Result<Option<String>, Str
         .spawn()
         .map_err(|e| format!("cannot start rustfmt: {e}"))?;
     let mut input = process.stdin.take().ok_or("no stdin")?;
+    // Without a line end in the text, `rustfmt` takes the one of the system: `\r\n` on Windows.
+    let end = if text.contains('\n') { "" } else { "\n" };
     let output = std::thread::scope(|s| {
-        s.spawn(move || input.write_all(text.as_bytes()));
+        s.spawn(move || input.write_all(format!("{text}{end}").as_bytes()));
         process.wait_with_output()
     });
     let output = output.map_err(|e| format!("rustfmt: {e}"))?;

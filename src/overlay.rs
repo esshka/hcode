@@ -25,6 +25,15 @@ pub enum Located {
     Missing(PathBuf),
 }
 
+/// The path in an answer. With `/` on Windows too, so that it is correct in the text of a script.
+pub fn show(ws: &Workspace, path: &Path) -> String {
+    let text = ws.show(path);
+    match cfg!(windows) {
+        true => text.replace('\\', "/"),
+        false => text,
+    }
+}
+
 pub struct Overlay<'w> {
     pub ws: &'w Workspace,
     /// Where a search looks.
@@ -44,7 +53,7 @@ impl<'w> Overlay<'w> {
     }
 
     pub fn show(&self, path: &Path) -> String {
-        self.ws.show(path)
+        show(self.ws, path)
     }
 
     pub fn locate(&self, path: &str) -> Result<Located, String> {

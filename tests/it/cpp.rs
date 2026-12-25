@@ -116,6 +116,10 @@ fn a_symbol_is_the_definition() {
 }
 
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "CMake makes no compile_commands.json for Visual Studio"
+)]
 fn only_the_files_that_see_the_change_compile() {
     let mut bed = project();
     let one = "sym(\"Store::load\") | body | replace(\"return a + 0;\")";
@@ -127,6 +131,10 @@ fn only_the_files_that_see_the_change_compile() {
 }
 
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "CMake makes no compile_commands.json for Visual Studio"
+)]
 fn a_new_cpp_error_takes_the_script_back() {
     let mut bed = project();
     let script = "sym(\"Store::load\") | body | replace(\"return a.gone();\")";
@@ -152,6 +160,10 @@ fn a_new_cpp_error_takes_the_script_back() {
 }
 
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "CMake makes no compile_commands.json for Visual Studio"
+)]
 fn an_old_cpp_error_does_not_count_and_a_new_one_on_its_line_does() {
     let mut bed = project();
     let broken = "int other() {\n    return gone;\n}\n";
@@ -171,6 +183,10 @@ fn an_old_cpp_error_does_not_count_and_a_new_one_on_its_line_does() {
 
 /// A repair of one file does not hide a new error in a different one.
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "CMake makes no compile_commands.json for Visual Studio"
+)]
 fn a_repair_does_not_excuse_an_error_in_a_different_file() {
     let mut bed = project();
     bed.write("src/other.cpp", "int other() {\n    return gone;\n}\n");
@@ -194,6 +210,10 @@ fn a_repair_does_not_excuse_an_error_in_a_different_file() {
 
 /// The grammar has a false error for this line.
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "CMake makes no compile_commands.json for Visual Studio"
+)]
 fn correct_code_that_the_grammar_does_not_know_stays() {
     let mut bed = project();
     let script = "sym(\"src/store.cpp::Store::add\")";
@@ -206,6 +226,10 @@ fn correct_code_that_the_grammar_does_not_know_stays() {
 }
 
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "CMake makes no compile_commands.json for Visual Studio"
+)]
 fn a_named_test_runs_and_a_broken_one_takes_the_script_back() {
     let mut bed = project();
     let change = |n: &str| format!("sym(\"Store::load\") | body | replace(\"return {n};\")\n");
@@ -225,6 +249,10 @@ fn a_named_test_runs_and_a_broken_one_takes_the_script_back() {
 }
 
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "CMake makes no compile_commands.json for Visual Studio"
+)]
 fn a_cpp_file_without_a_check_says_so() {
     let mut bed = files();
     let script = "find(\"return 1;\", \"src/other.cpp\") | replace(\"return 2;\")";

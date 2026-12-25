@@ -224,7 +224,7 @@ impl Verify<'_> {
             return Ok(vec!["check: off".into()]);
         }
         let all = check::workspaces(t);
-        let units = match cpp::units(t, |p| self.ws.show(p)) {
+        let units = match cpp::units(t, |p| crate::overlay::show(self.ws, p)) {
             Ok(units) => units,
             Err(e) => {
                 self.take_back(t)?;
@@ -305,7 +305,10 @@ impl Verify<'_> {
     fn take_back(&mut self, t: &Transaction) -> Result<(), Failure> {
         self.write(&t.reversed()).map_err(|e| {
             let (Failure::Rejected(e) | Failure::Failed(e)) = e;
-            let files = t.files.iter().map(|f| self.ws.show(&f.path));
+            let files = t
+                .files
+                .iter()
+                .map(|f| crate::overlay::show(self.ws, &f.path));
             let files: Vec<String> = files.collect();
             Failure::Failed(format!(
                 "the old files cannot come back: {e}\nLook at these files: {}",
@@ -319,7 +322,12 @@ impl Verify<'_> {
         for e in errors.iter().take(MAX_ERRORS) {
             let place = match e.line {
                 0 => String::new(),
-                _ => format!("{}:{}:{} ", self.ws.show(&e.path), e.line, e.column),
+                _ => format!(
+                    "{}:{}:{} ",
+                    crate::overlay::show(self.ws, &e.path),
+                    e.line,
+                    e.column
+                ),
             };
             let code = match e.code.is_empty() {
                 true => String::new(),

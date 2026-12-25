@@ -259,9 +259,16 @@ fn read(from: &mut impl BufRead) -> Option<Value> {
 
 pub fn to_uri(path: &Path) -> String {
     let mut out = "file://".to_string();
+    #[cfg(windows)]
+    let path = &{
+        // `\\?\C:\a` is `/C:/a` in a URI.
+        let text = path.to_string_lossy().replace('\\', "/");
+        PathBuf::from(format!("/{}", text.trim_start_matches("//?/")))
+    };
     for b in path.as_os_str().as_encoded_bytes() {
         match b {
             b'/' | b'-' | b'_' | b'.' | b'~' => out.push(*b as char),
+            b':' if cfg!(windows) => out.push(':'),
             b if b.is_ascii_alphanumeric() => out.push(*b as char),
             b => out += &format!("%{b:02X}"),
         }
@@ -283,7 +290,15 @@ pub fn from_uri(uri: &str) -> Option<PathBuf> {
             at += 1;
         }
     }
-    Some(PathBuf::from(String::from_utf8(out).ok()?))
+    let text = String::from_utf8(out).ok()?;
+    #[cfg(windows)]
+    let text = {
+        // The form of `canonicalize`: the server can send the drive in lower case.
+        let (drive, rest) = text.strip_prefix('/')?.split_once(':')?;
+        let rest = rest.replace('/', "\\");
+        format!(r"\\?\{}:{rest}", drive.to_ascii_uppercase())
+    };
+    Some(PathBuf::from(text))
 }
 
 #[cfg(test)]
@@ -291,11 +306,29 @@ mod tests {
     use super::*;
 
     #[test]
+    #[cfg(not(windows))]
     fn uris_go_both_ways() {
         let path = Path::new("/a b/é#1/x-y_z.rs");
         let uri = to_uri(path);
         assert_eq!(uri, "file:///a%20b/%C3%A9%231/x-y_z.rs");
         assert_eq!(from_uri(&uri).unwrap(), path);
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn uris_go_both_ways() {
+        let path = Path::new(r"\\?\C:\a b\é#1\x-y_z.rs");
+        let uri = to_uri(path);
+        assert_eq!(uri, "file:///C:/a%20b/%C3%A9%231/x-y_z.rs");
+        assert_eq!(from_uri(&uri).unwrap(), path);
+        // The other forms that a server sends.
+        for uri in [
+            "file:///c:/a%20b/%C3%A9%231/x-y_z.rs",
+            "file:///c%3A/a%20b/%C3%A9%231/x-y_z.rs",
+        ] {
+            assert_eq!(from_uri(uri).unwrap(), path);
+        }
+        assert_eq!(to_uri(Path::new(r"C:\a")), "file:///C:/a");
     }
 
     #[test]

@@ -114,7 +114,9 @@ pub fn workspace_of(path: &Path) -> Option<PathBuf> {
     let answer = ask.current_dir(near).stdin(Stdio::null()).output();
     let found = answer.ok().filter(|o| o.status.success()).and_then(|o| {
         let manifest = PathBuf::from(String::from_utf8(o.stdout).ok()?.trim());
-        manifest.parent().map(Path::to_path_buf)
+        let root = manifest.parent()?;
+        // On Windows, the session has `\\?\C:\a`, and Cargo answers `C:\a`.
+        Some(root.canonicalize().unwrap_or_else(|_| root.to_path_buf()))
     });
     // With a damaged manifest, the check itself gives the reason.
     Some(found.unwrap_or_else(|| near.to_path_buf()))
