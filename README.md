@@ -100,6 +100,7 @@ The editor itself is yours too. If something in it slows you down, tell the user
 
 - `rename`, `refs`, `context`, `peek`, and the links of `map` are for Rust only. The compiler check and `test` are for Rust, and for C++ with CMake. Everything else works in 11 languages, and text changes work in all text files.
 - In C++, the check does not link, and does not see a file that is not in `compile_commands.json`. After a change of `CMakeLists.txt`, only `test` makes this list again.
+- On Windows, the check and `test` for C++ are not tested. The check needs `sh`, and a generator that makes `compile_commands.json`: Ninja does, Visual Studio does not.
 - The grammar of C++ has false errors for some correct code, such as `return void((a = 1, b))`. So the compiler decides, and not the syntax check.
 - `make` on macOS compares full seconds. After a build, `test` waits for the next second. Without this, a script that was taken back left the old program there, and its test failed for the old code too.
 - `rename` does not change comments, documents, or code behind an inactive `cfg`. The answer lists where the old word stays.
@@ -112,7 +113,7 @@ The editor itself is yours too. If something in it slows you down, tell the user
 
 ## For the person who installs it
 
-You need Rust 1.90 or later. It is tested on macOS. The CI file has Linux too. It is not tested on Windows.
+You need Rust 1.90 or later. It is tested on macOS and Windows. The CI file has Linux too.
 
 ```sh
 cargo install --path .

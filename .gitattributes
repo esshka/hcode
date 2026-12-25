@@ -1,0 +1,2 @@
+# The documents are a part of the program. With `\r\n` on Windows, its texts would be different.
+* text=auto eol=lf

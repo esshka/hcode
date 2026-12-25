@@ -67,8 +67,12 @@ pub fn commit(ws: &Workspace, t: &Transaction) -> Result<(), Failure> {
     for f in &t.files {
         unchanged(ws, f).map_err(rejected)?;
         if let Some(new) = &f.new {
-            readable(new.doc.raw().as_bytes())
-                .map_err(|e| rejected(format!("{}: the result is a {e}", ws.show(&f.path))))?;
+            readable(new.doc.raw().as_bytes()).map_err(|e| {
+                rejected(format!(
+                    "{}: the result is a {e}",
+                    crate::overlay::show(ws, &f.path)
+                ))
+            })?;
         }
     }
     // New files first: if the process stops in a move, there are two copies and not zero.
@@ -94,7 +98,7 @@ pub fn commit(ws: &Workspace, t: &Transaction) -> Result<(), Failure> {
 }
 
 fn unchanged(ws: &Workspace, f: &FileChange) -> Result<(), String> {
-    let name = ws.show(&f.path);
+    let name = crate::overlay::show(ws, &f.path);
     let is_same = match &f.old {
         Some(old) => ws.load(&f.path).is_ok_and(|now| now.raw() == old.doc.raw()),
         None => f.path.symlink_metadata().is_err(),
@@ -149,7 +153,7 @@ impl History {
             return Err(Failure::Rejected(what));
         }
         let back = joined(self.done.iter().rev().take(n).map(|(t, _)| t)).map_err(|path| {
-            let name = ws.show(&path);
+            let name = crate::overlay::show(ws, &path);
             Failure::Rejected(format!("{name}: a different program changed this file"))
         })?;
         commit(ws, &back)?;

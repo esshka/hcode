@@ -121,7 +121,7 @@ impl Session {
             memory: &self.memory,
         };
         let done = exec(&script, &mut env).map_err(|f| f.text)?;
-        let show = |p: &Path| self.ws.show(p);
+        let show = |p: &Path| crate::overlay::show(&self.ws, p);
         let (text, shown) = render(&show, &done.notes, &done.outputs, p.budget);
         let call = self.memory.call;
         shown
@@ -157,7 +157,7 @@ impl Session {
         let mut overlay = Overlay::new(&self.ws, &self.roots).map_err(rejected)?;
         let mut commands = Commands::load(&mut overlay);
         let script = parse(text, &mut commands).map_err(rejected)?;
-        let show = |p: &Path| self.ws.show(p);
+        let show = |p: &Path| crate::overlay::show(&self.ws, p);
         let mut env = Env {
             overlay: &mut overlay,
             rust: &mut self.rust,
@@ -222,7 +222,7 @@ impl Session {
         head.extend(notes);
         let (rows, outcome) = self.verify(p).run(&t, done.plan.as_ref())?;
         head.extend(rows);
-        let show = |p: &Path| self.ws.show(p);
+        let show = |p: &Path| crate::overlay::show(&self.ws, p);
         let (text, shown) = render(&show, &head, &done.outputs, p.budget);
         if !t.files.is_empty() {
             self.memory.wrote(&t);
@@ -275,7 +275,7 @@ impl Session {
                 "{more} more tests reach this code. To select one: sym(\"its name\") | test"
             ));
         }
-        let show = |p: &Path| self.ws.show(p);
+        let show = |p: &Path| crate::overlay::show(&self.ws, p);
         let (text, shown) = render(&show, &head, &done.outputs, p.budget);
         let call = self.memory.call;
         shown
@@ -299,7 +299,7 @@ impl Session {
         let back = self.memory.history.undo(&self.ws, n)?;
         self.rust.wrote(back.files.iter().map(|f| f.path.clone()));
         self.memory.wrote(&back);
-        let show = |p: &Path| self.ws.show(p);
+        let show = |p: &Path| crate::overlay::show(&self.ws, p);
         let mut rows = vec!["undone".to_string()];
         rows.extend(changes(&show, &back));
         Ok(rows.join("\n"))
