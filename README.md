@@ -114,8 +114,11 @@ You need Rust 1.90 or later. It is tested on macOS. The CI file has Linux too. I
 ```sh
 cargo install --path .
 rustup component add rust-analyzer
-claude mcp add --scope user hcode -- hcode mcp
+claude plugin marketplace add /path/to/hcode
+claude plugin install hcode@hcode
 ```
+
+The plugin has the server and a short reminder at the start of each session. The reminder is important: on 2026-12-25, an agent had the server without it, and made 75 shell calls and not one `hcode` call. Do not use the plugin together with `claude mcp add hcode`.
 
 For Codex: `codex mcp add hcode -- hcode mcp`. For others: the command `hcode` with the argument `mcp`. For more directories: `hcode mcp --root . --root ../other`.
 

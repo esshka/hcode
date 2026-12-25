@@ -40,6 +40,7 @@ script text ──parse──> statements ──exec──> overlay (old and new
 | `src/mcp.rs`, `src/main.rs` | The server and the CLI. No logic | Yes |
 | `docs/language.md` | The language reference. `hcode spec` prints it | |
 | `docs/tool.md` | The description of the tool `run`. Each session pays for its size | |
+| `plugin/`, `.claude-plugin/` | The plugin for Claude Code: the server, and the reminder in `plugin/hooks/session.json` | |
 | `tests/it/` | The integration tests, in one program | |
 | `openspec/` | The specs and the design, with the reasons | |
 
@@ -51,6 +52,7 @@ script text ──parse──> statements ──exec──> overlay (old and new
 4. The definitions of the tools have a limit of 4,000 bytes. A test measures it.
 5. If you change a step, change `docs/language.md`, `docs/tool.md`, and the lists in `src/script.rs`.
 6. Each source file has fewer than 700 lines.
+7. Keep `alwaysLoad` and the reminder in `plugin/`. Without them, agents have the editor and do not use it.
 
 ## Change it
 

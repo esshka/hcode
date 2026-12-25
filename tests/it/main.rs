@@ -13,6 +13,7 @@ mod look;
 mod map;
 mod mcp;
 mod peek;
+mod plugin;
 mod rust;
 mod testing;
 mod transactions;
