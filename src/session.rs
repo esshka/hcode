@@ -13,6 +13,7 @@ use crate::change::check_syntax;
 use crate::commands::Commands;
 use crate::commit::{Failure, FileChange};
 use crate::exec::{Env, Fault, exec};
+use crate::format::format;
 use crate::guard::lost;
 use crate::memory::Memory;
 use crate::overlay::Overlay;
@@ -158,7 +159,7 @@ impl Session {
             commands: &commands,
             memory: &self.memory,
         };
-        let done = match exec(&script, &mut env) {
+        let mut done = match exec(&script, &mut env) {
             Ok(done) => done,
             Err(Fault { text, current }) => {
                 let (text, shown) = render(&show, &[text], &current, p.budget);
@@ -168,6 +169,20 @@ impl Session {
                 return Err(rejected(text));
             }
         };
+        let mut notes = std::mem::take(&mut done.notes);
+        if !self.no_exec {
+            match format(&mut overlay) {
+                Ok(files) if files.is_empty() => {}
+                Ok(files) => {
+                    for f in &files {
+                        done.outputs.iter_mut().for_each(|o| f.refresh(o));
+                    }
+                    let names: Vec<String> = files.iter().map(|f| show(&f.path)).collect();
+                    notes.push(format!("format: {}", names.join(", ")));
+                }
+                Err(e) => notes.push(format!("format: none, {e}")),
+            }
+        }
         let t = overlay.transaction();
         drop(overlay);
         check_syntax(&t, show).map_err(rejected)?;
@@ -177,13 +192,13 @@ impl Session {
         }
         if p.dry_run {
             head.push("dry run: nothing written, no compiler check, no tests".into());
-            head.extend(done.notes);
+            head.extend(notes);
             head.extend(difference(&show, &t));
             head.extend(done.plan.iter().map(planned));
             return Ok(render(&show, &head, &done.outputs, p.budget).0);
         }
         head.extend(changes(&show, &t));
-        head.extend(done.notes);
+        head.extend(notes);
         let mut verify = Verify {
             ws: &self.ws,
             rust: &mut self.rust,

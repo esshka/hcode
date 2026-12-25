@@ -113,6 +113,46 @@ fn a_new_test_in_the_same_script_runs() {
 }
 
 #[test]
+fn tests_that_start_the_program_count() {
+    let main = "\
+struct Shown;
+
+impl std::fmt::Display for Shown {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        write!(f, \"{}\", t::one())
+    }
+}
+
+fn main() {
+    println!(\"{}\", Shown);
+}
+";
+    let start = "\
+pub const PROGRAM: &str = env!(\"CARGO_BIN_EXE_t\");
+
+#[test]
+fn starts_it() {
+    let out = std::process::Command::new(PROGRAM).output().unwrap();
+    assert_eq!(out.stdout, b\"1\\n\");
+}
+
+#[test]
+fn other() {}
+";
+    let mut bed = Bed::cargo(&[
+        ("src/lib.rs", LIB),
+        ("src/main.rs", main),
+        ("tests/start.rs", start),
+    ]);
+    // Only the trait calls `fmt`, and only `main` uses `Shown`.
+    let out = bed.good("sym(\"one\") | test");
+    has(&out, &["test: 1 passed of the tests that reach this code"]);
+    let e = reason(bed.run_as("sym(\"one\") | body | replace(\"7\")\ntest", Mode::Strict));
+    has(&e, &["breaks 1 tests", "FAILED starts_it"]);
+    assert_eq!(bed.text("src/lib.rs"), LIB);
+}
+
+#[test]
 fn test_runs_code_so_look_and_no_exec_reject_it() {
     let mut bed = project();
     has(

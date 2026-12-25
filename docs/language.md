@@ -178,13 +178,17 @@ test("all")
 - `test` runs the tests that reach the changed symbols, also through other functions. Without a change, it runs the tests of the map.
 - In the check mode `strict`, a test that fails now and passed before takes the script back.
 - If no test reaches the code, the answer says `NOTHING RAN`. That is not a success.
-- The search for tests has limits, and it does not see calls through macros or function pointers. Before a release, use `test("all")`.
+- If a trait or a macro calls a method, the uses of its type count. If the search arrives at `main`, the tests that start the program count.
+- The search for tests has limits, and it does not see all calls through macros or function pointers. Before a release, use `test("all")`.
 - `test` needs `run`, because it runs code. It works for Rust only.
 
 ## Guard
 
 If a script removes a test or a different symbol, and its text does not have the name, the answer starts with `guard:`. A test that has no `#[test]` now, or a new `#[ignore]`, is in the list too. The change stays. Use `undo` if you did not want it.
 
+## Format
+
+If a Rust file had the format of `rustfmt` before a script, it has it after the script too. New Rust files get it. So the indentation of your text is not important. A file with its own style stays as it is, and only your text changes there.
 ## Again
 
 If `run` rejects a script, it keeps the text. Do not send all of it again. Send the correction:

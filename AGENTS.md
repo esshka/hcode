@@ -24,6 +24,7 @@ script text ──parse──> statements ──exec──> overlay (old and new
 | `src/links.rs` | What symbols are, who uses them, and which tests reach them | Through `rust.rs` |
 | `src/memory.rs` | All that the session knows from earlier calls: shown code, history, focus, test results | No |
 | `src/map.rs` | The map of the symbols in focus | Through `links.rs` |
+| `src/format.rs` | Keeps formatted Rust files formatted | Starts `rustfmt` |
 | `src/guard.rs` | What a change removed without saying so | No |
 | `src/testing.rs` | `cargo test` for some tests, and its result | Yes |
 | `src/verify.rs` | Write, check, test, and take back | Yes |

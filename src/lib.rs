@@ -5,6 +5,7 @@ pub mod commands;
 pub mod commit;
 pub mod context;
 pub mod exec;
+pub mod format;
 pub mod guard;
 pub mod links;
 pub mod lsp;

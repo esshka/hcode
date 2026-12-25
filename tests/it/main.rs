@@ -7,6 +7,7 @@ mod check;
 mod cli;
 mod commands;
 mod context;
+mod format;
 mod guard;
 mod look;
 mod map;

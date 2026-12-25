@@ -133,6 +133,8 @@ pub fn tests(overlay: &mut Overlay, rust: &mut Rust, symbols: &[Place]) -> Resul
     let mut known: HashSet<Key> = HashSet::new();
     let start = symbols.iter().map(|p| (p.clone(), 0));
     let mut queue: VecDeque<(Place, usize)> = start.collect();
+    // The types that stand for a method without a caller.
+    let mut owners: HashSet<Key> = HashSet::new();
     while let Some((p, level)) = queue.pop_front() {
         let Some(s) = symbol(&p) else { continue };
         if !known.insert(key(&p)) {
@@ -146,7 +148,8 @@ pub fn tests(overlay: &mut Overlay, rust: &mut Rust, symbols: &[Place]) -> Resul
             });
             continue;
         }
-        if level > 0 && declaration(&doc, s).0 != "value" {
+        let is_value = declaration(&doc, s).0 == "value";
+        if level > 0 && !is_value && !owners.contains(&key(&p)) {
             continue;
         }
         if level >= MAX_LEVELS || known.len() > MAX_VISITS {
@@ -158,14 +161,62 @@ pub fn tests(overlay: &mut Overlay, rust: &mut Rust, symbols: &[Place]) -> Resul
             _ => rust.refs_again(overlay, &p)?,
         };
         uses.extend(uses_of_helper(overlay, &p.path, &s.name)?);
+        if s.full == "main" {
+            uses.extend(starts_of_program(overlay, &p.path)?);
+        }
+        let mut from = Vec::new();
         for u in uses {
             let doc = overlay.doc(&u.path)?;
-            let from = around(&u.path, &doc, doc.line_at(u.span.start));
-            queue.extend(from.map(|f| (f, level + 1)));
+            let user = around(&u.path, &doc, doc.line_at(u.span.start));
+            from.extend(user.filter(|f| key(f) != key(&p)));
         }
+        if from.is_empty() && is_value {
+            from = owners_of(overlay, rust, &p)?;
+            owners.extend(from.iter().map(key));
+        }
+        queue.extend(from.into_iter().map(|f| (f, level + 1)));
     }
     out.found.sort_by_key(|t| !is_about(t, symbols));
     Ok(out)
+}
+
+/// A trait or a macro calls a method that nobody calls by name. Then the uses of its type, and of
+/// its trait, are the uses of the method.
+fn owners_of(overlay: &mut Overlay, rust: &mut Rust, method: &Place) -> Result<Vec<Place>, String> {
+    let Some(s) = symbol(method) else {
+        return Ok(Vec::new());
+    };
+    let doc = overlay.doc(&method.path)?;
+    let all = doc.parsed().map_or(&[][..], |p| &p.symbols);
+    let blocks = all.iter().filter(|b| {
+        b.name.starts_with("impl") && b.node.start < s.node.start && s.node.end <= b.node.end
+    });
+    let Some(block) = blocks.min_by_key(|b| b.node.len()) else {
+        return Ok(Vec::new());
+    };
+    let end = block.body.as_ref().map_or(block.node.end, |b| b.start);
+    let head = Place {
+        path: method.path.clone(),
+        span: block.node.start..end,
+        kind: Kind::Text,
+    };
+    let mut out = Vec::new();
+    for p in rust.definitions(overlay, &head)? {
+        let doc = overlay.doc(&p.path)?;
+        let is_type = symbol(&p).is_some_and(|s| declaration(&doc, s).0 == "type");
+        out.extend(is_type.then_some(p));
+    }
+    Ok(out)
+}
+
+/// The places in the tests of a package that start its program.
+fn starts_of_program(overlay: &mut Overlay, main: &Path) -> Result<Vec<Place>, String> {
+    let has_manifest = |d: &&Path| d.join("Cargo.toml").is_file();
+    let Some(root) = main.ancestors().skip(1).find(has_manifest) else {
+        return Ok(Vec::new());
+    };
+    let start = Regex::new(r"CARGO_BIN_EXE_|\bcargo_bin").map_err(|e| e.to_string())?;
+    matches(overlay, &root.join("tests"), &start)
 }
 
 /// True if a test has the name of a symbol or of its file, or is in this file.
@@ -187,7 +238,18 @@ fn uses_of_helper(overlay: &mut Overlay, path: &Path, name: &str) -> Result<Vec<
     let Some(dir) = path.ancestors().skip(1).find(is_tests) else {
         return Ok(Vec::new());
     };
-    let word = Regex::new(&format!(r"\b{}\(", regex::escape(name))).map_err(|e| e.to_string())?;
+    // A constant has no `(` after its name.
+    let end = if name.contains(char::is_lowercase) {
+        r"\("
+    } else {
+        r"\b"
+    };
+    let word =
+        Regex::new(&format!(r"\b{}{end}", regex::escape(name))).map_err(|e| e.to_string())?;
+    matches(overlay, dir, &word)
+}
+
+fn matches(overlay: &mut Overlay, dir: &Path, word: &Regex) -> Result<Vec<Place>, String> {
     let mut out = Vec::new();
     for (path, doc) in overlay.having(Some("*.rs"), Some(dir), |t| word.is_match(t))? {
         out.extend(word.find_iter(&doc.text).map(|m| Place {
