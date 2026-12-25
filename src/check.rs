@@ -1,10 +1,11 @@
 //! `cargo check`, and the comparison of its errors before and after a change.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::time::{Duration, Instant};
+use std::sync::Mutex;
+use std::time::{Duration, Instant, SystemTime};
 
 use serde_json::Value;
 
@@ -105,10 +106,27 @@ pub fn compare(before: &[CompileError], after: Vec<CompileError>) -> Verdict {
     }
 }
 
+/// The manifests above a file, the nearest first, with the time and the size.
+type Manifests = Vec<(PathBuf, SystemTime, u64)>;
+
 /// The Cargo workspace of a file, if there is one.
 pub fn workspace_of(path: &Path) -> Option<PathBuf> {
     let has_manifest = |d: &&Path| d.join("Cargo.toml").is_file();
     let near = path.ancestors().skip(1).find(has_manifest)?;
+    // The answer of Cargo is a function of these files. A question costs 25 ms, and one script
+    // can have hundreds of them.
+    let manifests: Manifests = near
+        .ancestors()
+        .filter_map(|d| {
+            let path = d.join("Cargo.toml");
+            let data = path.metadata().ok()?;
+            Some((path, data.modified().ok()?, data.len()))
+        })
+        .collect();
+    static KNOWN: Mutex<BTreeMap<Manifests, PathBuf>> = Mutex::new(BTreeMap::new());
+    if let Some(root) = KNOWN.lock().expect("no panic").get(&manifests) {
+        return Some(root.clone());
+    }
     let mut ask = Command::new("cargo");
     ask.args(["locate-project", "--workspace", "--message-format", "plain"]);
     let answer = ask.current_dir(near).stdin(Stdio::null()).output();
@@ -118,6 +136,10 @@ pub fn workspace_of(path: &Path) -> Option<PathBuf> {
         // On Windows, the session has `\\?\C:\a`, and Cargo answers `C:\a`.
         Some(root.canonicalize().unwrap_or_else(|_| root.to_path_buf()))
     });
+    if let Some(root) = &found {
+        let mut known = KNOWN.lock().expect("no panic");
+        known.insert(manifests, root.clone());
+    }
     // With a damaged manifest, the check itself gives the reason.
     Some(found.unwrap_or_else(|| near.to_path_buf()))
 }

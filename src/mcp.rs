@@ -38,7 +38,10 @@ impl Server {
         work: impl FnOnce(&mut Session) -> Result<String, String> + Send + 'static,
     ) -> Result<String, String> {
         let mut session = self.session.clone().lock_owned().await;
-        let done = tokio::task::spawn_blocking(move || work(&mut session));
+        let done = tokio::task::spawn_blocking(move || {
+            session.warm();
+            work(&mut session)
+        });
         done.await.map_err(|e| format!("FAILED: {e}"))?
     }
 }

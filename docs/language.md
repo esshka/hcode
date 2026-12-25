@@ -178,7 +178,7 @@ test("all")
 ```
 
 - `test` runs the tests that reach the changed symbols, also through other functions. Without a change, it runs the tests of the map.
-- In the check mode `strict`, a test that fails now and passed before takes the script back.
+- In the check mode `strict`, a test that fails now and passed before takes the script back. The next test programs then do not run, and the answer says so.
 - If no test reaches the code, the answer says `NOTHING RAN`. That is not a success.
 - If a trait or a macro calls a method, the uses of its type count. If the search arrives at `main`, the tests that start the program count.
 - The search for tests has limits, and it does not see all calls through macros or function pointers. Before a release, use `test("all")`.

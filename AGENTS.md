@@ -33,6 +33,7 @@ script text ──parse──> statements ──exec──> overlay (old and new
 | `src/verify.rs` | Write, check, test, and take back | Yes |
 | `src/context.rs` | The step `context`: code, types, signatures, uses, tests | Through `servers.rs` |
 | `src/seen.rs` | What the agent saw | No |
+| `src/par.rs` | The same work for many things at the same time | No |
 | `src/peek.rs` | The probes for `peek`, the temporary tests of `eval`, and the values that they wrote | Through the overlay |
 | `src/report.rs` | The text of an answer, with its size limit | No |
 | `src/commit.rs` | Writes a transaction, takes it back, the history | Yes |
