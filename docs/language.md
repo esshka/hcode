@@ -124,6 +124,7 @@ file("src/old.rs") | delete
 | `count` | The number of places and files |
 | `context`, `context("all")` | For up to 8 Rust symbols: the code, the types and the functions that it uses, its uses, and the tests that reach it. A match stands for the symbol around it |
 | `test` | Runs the tests that reach the selected symbols |
+| `peek`, `peek(value, ...)` | Values of the code while its tests run |
 
 ```hcode
 file("src/main.rs") | lines(5, 20)
@@ -182,6 +183,31 @@ test("all")
 - The search for tests has limits, and it does not see all calls through macros or function pointers. Before a release, use `test("all")`.
 - `test` needs `run`, because it runs code. It works for Rust only.
 
+## Peek
+
+`test` says that something is wrong. `peek` shows why. It puts a probe in the code, runs the tests that reach it, and takes the probe out again.
+
+```hcode
+find("helper(i)") | peek
+```
+
+```hcode
+find("sum += ") | peek("sum", "i.size")
+sym("Store::total") | peek("items.len()")
+```
+
+```text
+tests::adds: passed
+  src/store.rs:12 helper(i) = 2
+  src/store.rs:12 helper(i) = 3
+```
+
+- Without a value, it shows the result of the selected expression, each time that it runs.
+- With values, it shows them before the selected line runs. If you select a full call, it is right before this call, also in a closure. After `sym`, it is at the start of the function.
+- It runs the 5 closest tests, each one alone. To select a test, add `sym("its name") | test` to the script.
+- A value needs `Debug`. If it has none, look at a part of it.
+- A script with `peek` cannot change code. To look into a change that breaks a test, write it with the check mode `report`, use `peek`, and then `undo` or repair it.
+- It needs `run`, because it runs code. The files are the same after it.
 ## Guard
 
 If a script removes a test or a different symbol, and its text does not have the name, the answer starts with `guard:`. A test that has no `#[test]` now, or a new `#[ignore]`, is in the list too. The change stays. Use `undo` if you did not want it.

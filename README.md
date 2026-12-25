@@ -44,6 +44,7 @@ Do not read a file again after a change, and do not run `cargo check` or `cargo 
 | To see who uses it | `sym("name") \| refs` |
 | To change many places at once | `find("text") \| all \| replace("new")` |
 | To know that it is correct | `test`, or `test("all")` |
+| To know why it is wrong | `find("f(x)") \| peek`, or `peek("x")` on a line |
 | To go back | the tool `undo`, up to 100 scripts |
 | To see a change first | `run` with `dry_run`, then `again` |
 | To correct a rejected script | `again("old", "new")` |
@@ -68,6 +69,7 @@ You fell into these. Do not do it again.
 - `\s` in `match` also matches the end of a line. Use `^[ \t]*` for the start of a line.
 - Do not send a rejected script again. It is kept: `again("old", "new")` corrects it, and `again` repeats it.
 - Line numbers are only for reading. Select with `sym`, `find`, or `span`.
+- Do not add prints to find a bug. `peek` does it, and cleans up.
 - `NOTHING RAN` is not a success. The code has no test: write one.
 - `test` does not see all calls through macros or function pointers. Before a release, use `test("all")`.
 

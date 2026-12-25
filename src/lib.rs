@@ -13,6 +13,7 @@ pub mod map;
 pub mod mcp;
 pub mod memory;
 pub mod overlay;
+pub mod peek;
 pub mod report;
 pub mod rust;
 pub mod script;

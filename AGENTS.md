@@ -30,6 +30,7 @@ script text ──parse──> statements ──exec──> overlay (old and new
 | `src/verify.rs` | Write, check, test, and take back | Yes |
 | `src/context.rs` | The step `context`: code, types, signatures, uses, tests | Through `rust.rs` |
 | `src/seen.rs` | What the agent saw | No |
+| `src/peek.rs` | The probes for `peek`, and the values that they wrote | Through the overlay |
 | `src/report.rs` | The text of an answer, with its size limit | No |
 | `src/commit.rs` | Writes a transaction, takes it back, the history | Yes |
 | `src/lsp.rs` | The JSON-RPC client | Yes |

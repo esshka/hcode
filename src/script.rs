@@ -32,6 +32,8 @@ pub enum Step {
     Expect(usize),
     Change(Change),
     Output(Output),
+    /// Values that `peek` shows, or none for the selected expression.
+    Peek(Vec<String>),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -91,7 +93,7 @@ pub const SOURCES: [(&str, &str); 8] = [
     ("again", "() or (old, new)"),
 ];
 
-pub const STEPS: [(&str, &str); 22] = [
+pub const STEPS: [(&str, &str); 23] = [
     ("body", ""),
     ("find", "(text)"),
     ("match", "(regex)"),
@@ -114,6 +116,7 @@ pub const STEPS: [(&str, &str); 22] = [
     ("count", ""),
     ("context", "() or (\"all\")"),
     ("test", ""),
+    ("peek", "() or (value, value, ...)"),
 ];
 
 pub fn names(list: &[(&str, &str)]) -> String {
@@ -181,7 +184,7 @@ fn follows(last: &Call<Step>, next: &Step, name: &str) -> Result<(), String> {
         (Step::Output(Output::Lines(..)), Step::Change(_)) => Err(format!(
             "`lines` is for output only, because line numbers move. For `{name}`, select the code with `span(first, last)` or `find(text)`"
         )),
-        (Step::Change(_) | Step::Output(_), _) => Err(format!(
+        (Step::Change(_) | Step::Output(_) | Step::Peek(_), _) => Err(format!(
             "`{}` ends its statement: start a new one before `{name}`",
             last.name
         )),
@@ -249,6 +252,17 @@ fn source(name: &str, args: Vec<Value>) -> Result<Source, String> {
 }
 
 fn step(name: &str, args: Vec<Value>) -> Result<Step, String> {
+    if name == "peek" {
+        let text = |v| match v {
+            Value::Text(t) => some(t, name),
+            _ => Err("wrong values: use `peek` with text, for example peek(\"x.len()\")".into()),
+        };
+        return args
+            .into_iter()
+            .map(text)
+            .collect::<Result<_, _>>()
+            .map(Step::Peek);
+    }
     let mut args = args.into_iter();
     Ok(match (name, args.next(), args.next(), args.next()) {
         ("body", None, ..) => Step::Body,

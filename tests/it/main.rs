@@ -12,6 +12,7 @@ mod guard;
 mod look;
 mod map;
 mod mcp;
+mod peek;
 mod rust;
 mod testing;
 mod transactions;

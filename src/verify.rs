@@ -8,9 +8,11 @@ use anchor_mcp::store::Workspace;
 
 use crate::check::{self, CompileError, Verdict, compare, workspace_of};
 use crate::commit::{Failure, Transaction, commit};
+use crate::links::Test;
+use crate::peek::{clean, rows};
 use crate::rust::Rust;
 use crate::session::Mode;
-use crate::testing::{Group, Outcome, Plan, by_workspace, is_same, name_of, test};
+use crate::testing::{Group, Outcome, Plan, alone, by_workspace, is_same, name_of, test};
 
 const MAX_ERRORS: usize = 10;
 const MAX_FAILED: usize = 5;
@@ -50,6 +52,63 @@ impl Verify<'_> {
         Ok((rows, outcome))
     }
 
+    /// Runs each test alone with the probes in the code, and takes them out again.
+    pub fn peek(
+        &mut self,
+        t: &Transaction,
+        names: &[String],
+        tests: &[Test],
+    ) -> Result<Vec<String>, Failure> {
+        if self.no_exec {
+            let what = "`peek` is off, because hcode runs with --no-exec";
+            return Err(Failure::Rejected(what.into()));
+        }
+        if tests.is_empty() {
+            let what = "`peek` needs a test that reaches this code, and there is none";
+            return Err(Failure::Rejected(what.into()));
+        }
+        self.write(t)?;
+        let rows: Result<Vec<_>, String> = tests.iter().map(|t| self.peek_one(t, names)).collect();
+        self.take_back(t)?;
+        rows.map(|r| r.concat()).map_err(Failure::Rejected)
+    }
+
+    fn peek_one(&self, test: &Test, names: &[String]) -> Result<Vec<String>, String> {
+        let root = workspace_of(&test.path).ok_or("the test is not in a Cargo project")?;
+        let (outcome, text) = alone(&root, test, self.limit).map_err(|e| {
+            // The messages of the check have the place and the code.
+            match check::check(&root, self.limit) {
+                Ok(mut errors) if !errors.is_empty() => {
+                    errors.iter_mut().for_each(|e| e.source = clean(&e.source));
+                    let title = match () {
+                        _ if errors.iter().any(|e| e.message.contains("Debug")) => {
+                            "the code does not compile with `peek`: a value needs `Debug`. Look at a part of it"
+                        }
+                        _ if errors.iter().any(|e| e.code == "E0425") => {
+                            "the code does not compile with `peek`: a value does not exist there. For a value in a closure, select the full call that uses it: find(\"f(x)\") | peek(\"x\")"
+                        }
+                        _ => {
+                            "the code does not compile with `peek`. Without a value, it moves the result: peek(\"value\") only looks at it"
+                        }
+                    };
+                    self.list(title.into(), &errors).join("\n")
+                }
+                _ => e,
+            }
+        })?;
+        let state = match (outcome.failed.values().next(), outcome.passed.is_empty()) {
+            (Some(text), _) => format!("FAILED\n    {}", text.replace('\n', "\n    ")),
+            (None, true) => "did not run".into(),
+            (None, false) => "passed".into(),
+        };
+        let mut out = vec![format!("{}: {state}", name_of(test))];
+        let rows = rows(names, &text);
+        if rows.is_empty() {
+            out.push("  this code did not run".into());
+        }
+        out.extend(rows.iter().map(|r| format!("  {r}")));
+        Ok(out)
+    }
     fn tested(&mut self, t: &Transaction, plan: &Plan) -> Result<(Vec<String>, Outcome), Failure> {
         let cut = match plan.is_cut {
             true => ". There can be more: the search for tests stopped at its limit",
@@ -215,7 +274,7 @@ impl Verify<'_> {
             let files = t.files.iter().map(|f| self.ws.show(&f.path));
             let files: Vec<String> = files.collect();
             Failure::Failed(format!(
-                "the check did not pass, and the old files cannot come back: {e}\nLook at these files: {}",
+                "the old files cannot come back: {e}\nLook at these files: {}",
                 files.join(", ")
             ))
         })

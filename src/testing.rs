@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use crate::check::{run, workspace_of};
 use crate::links::Test;
+use crate::peek::VARIABLE;
 
 /// More names than this are a run of all tests.
 const MAX_NAMES: usize = 200;
@@ -126,17 +127,27 @@ pub fn by_workspace(plan: &Plan, changed: &BTreeSet<PathBuf>) -> BTreeMap<PathBu
 
 /// Runs these tests, or all if there are no names.
 pub fn test(root: &Path, group: &Group, limit: Duration) -> Result<Outcome, String> {
+    let mut command = cargo_test(root, group);
+    if group.names.len() <= MAX_NAMES {
+        command.args(&group.names);
+    }
+    result_of(&mut command, limit)
+}
+
+fn cargo_test(root: &Path, group: &Group) -> Command {
     let mut command = Command::new("cargo");
+    command.current_dir(root);
     command.args(["test", "--workspace", "--no-fail-fast"]);
     match group.is_known {
         true => command.args(&group.programs),
         false => command.arg("--tests"),
     };
     command.arg("--");
-    if group.names.len() <= MAX_NAMES {
-        command.args(&group.names);
-    }
-    let (ok, out, err) = run(command.current_dir(root), limit)?;
+    command
+}
+
+fn result_of(command: &mut Command, limit: Duration) -> Result<Outcome, String> {
+    let (ok, out, err) = run(command, limit)?;
     let result = read(&out);
     if !ok && result.failed.is_empty() {
         let lines: Vec<&str> = err.lines().collect();
@@ -144,6 +155,31 @@ pub fn test(root: &Path, group: &Group, limit: Duration) -> Result<Outcome, Stri
         return Err(format!("cargo test cannot run:\n{end}"));
     }
     Ok(result)
+}
+
+/// Runs one test, and returns what its probes wrote.
+pub fn alone(root: &Path, test: &Test, limit: Duration) -> Result<(Outcome, String), String> {
+    let programs = program_of(test);
+    let group = Group {
+        names: vec![name_of(test)],
+        is_known: programs.is_some(),
+        programs: programs.into_iter().flatten().collect(),
+    };
+    let file = tempfile::NamedTempFile::new().map_err(|e| format!("no file for `peek`: {e}"))?;
+    // Test cases with a macro have a longer name, so the exact name finds none of them.
+    for exact in [&["--exact"][..], &[]] {
+        let mut command = cargo_test(root, &group);
+        command
+            .args(&group.names)
+            .args(exact)
+            .env(VARIABLE, file.path());
+        let result = result_of(&mut command, limit)?;
+        if !result.passed.is_empty() || !result.failed.is_empty() || exact.is_empty() {
+            let text = std::fs::read(file.path()).map_err(|e| e.to_string())?;
+            return Ok((result, String::from_utf8_lossy(&text).into_owned()));
+        }
+    }
+    Err("the test did not run".into())
 }
 
 fn read(out: &str) -> Outcome {
