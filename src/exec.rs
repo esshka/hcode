@@ -204,12 +204,16 @@ fn run(statement: &Statement, env: &mut Env, done: &mut Done) -> Result<(), Faul
                     let what = format!("`peek` needs 1 to {MAX_PEEKS} places, found {n}");
                     return Err(at(what).into());
                 }
-                if selection.places.iter().any(|p| !is_rust(&p.path)) {
-                    return Err(at("`peek` is for Rust only".into()).into());
+                if selection.places.iter().any(|p| !links::has_links(&p.path)) {
+                    return Err(at("`peek` is for Rust and C++ only".into()).into());
                 }
-                let symbols = links::targets(overlay, &selection.places).map_err(at)?;
-                done.near
-                    .extend(links::tests(overlay, servers, &symbols).map_err(at)?.found);
+                let rust = selection.places.iter().filter(|p| is_rust(&p.path));
+                let rust: Vec<Place> = rust.cloned().collect();
+                if !rust.is_empty() {
+                    let symbols = links::targets(overlay, &rust).map_err(at)?;
+                    done.near
+                        .extend(links::tests(overlay, servers, &symbols).map_err(at)?.found);
+                }
                 done.peeks.extend(selection.places.iter().map(|p| Peek {
                     place: p.clone(),
                     values: values.clone(),

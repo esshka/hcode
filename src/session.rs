@@ -14,6 +14,7 @@ use crate::change::check_syntax;
 use crate::commands::Commands;
 use crate::commit::{Failure, FileChange, Transaction};
 use crate::cpp;
+use crate::cpp_peek;
 use crate::exec::{Done, Env, Fault, exec};
 use crate::format::format;
 use crate::guard::lost;
@@ -25,7 +26,7 @@ use crate::script::{Item, Output, Source, Step, parse};
 use crate::servers::Servers;
 use crate::syntax::Pos;
 use crate::testing::{Plan, name_of};
-use crate::verify::Verify;
+use crate::verify::{PEEK_IS_OFF, Verify};
 
 const DEFAULT_TIMEOUT: u64 = 300;
 const MAX_PEEK_TESTS: usize = 5;
@@ -181,6 +182,15 @@ impl Session {
                     "`peek` and `eval` need a script without changes. Write the change first";
                 return Err(rejected(what.into()));
             }
+            let cpp = done.peeks.iter().filter(|k| cpp::is_cpp(&k.place.path));
+            match cpp.count() {
+                0 => {}
+                n if n == done.peeks.len() => {
+                    drop(overlay);
+                    return self.peek_cpp(p, done);
+                }
+                _ => return Err(rejected("a script can `peek` in one language only".into())),
+            }
             let probes = insert(&mut overlay, &done.peeks).map_err(rejected)?;
             let t = overlay.transaction();
             drop(overlay);
@@ -285,6 +295,51 @@ impl Session {
                 "{more} more tests reach this code. To select one: sym(\"its name\") | test"
             ));
         }
+        let show = |p: &Path| crate::overlay::show(&self.ws, p);
+        let (text, shown) = render(&show, &head, &done.outputs, p.budget);
+        let call = self.memory.call;
+        shown
+            .iter()
+            .for_each(|s| self.memory.seen.show(s, &s.doc, call));
+        done.focused.into_iter().for_each(|f| self.memory.focus(f));
+        Ok(text)
+    }
+
+    /// As `peek`. The script names the tests, and changed nothing before.
+    fn peek_cpp(&mut self, p: &RunParams, done: Done) -> Result<String, Failure> {
+        let rejected = |e: &str| Failure::Rejected(e.into());
+        if self.no_exec {
+            return Err(rejected(PEEK_IS_OFF));
+        }
+        let mut tests = done.plan.map_or(Vec::new(), |plan| plan.names);
+        tests.truncate(MAX_PEEK_TESTS);
+        match (tests.is_empty(), done.peeks.iter().any(|k| k.is_eval)) {
+            (true, false) => {
+                return Err(rejected(
+                    "for C++, name the test that runs this code: test(\"name\"). Or add a call: sym(\"f\") | eval(\"f(1)\")",
+                ));
+            }
+            // The code of `eval` is in `main`, so a test of the same program would not run.
+            (false, true) => {
+                return Err(rejected(
+                    "for C++, use `eval` or `test` in a script, not both",
+                ));
+            }
+            _ => {}
+        }
+        let head = match p.dry_run {
+            true => vec!["dry run: would build the project and run this".into()],
+            false => {
+                let limit = Duration::from_secs(p.timeout.unwrap_or(DEFAULT_TIMEOUT));
+                let overlay = Overlay::new(&self.ws, &self.roots);
+                let mut overlay = overlay.map_err(Failure::Rejected)?;
+                let made = cpp_peek::insert(&mut overlay, &done.peeks, limit);
+                let (probes, run) = made.map_err(Failure::Rejected)?;
+                let t = overlay.transaction();
+                drop(overlay);
+                self.verify(p).peek_cpp(&t, &probes, &run, &tests)?
+            }
+        };
         let show = |p: &Path| crate::overlay::show(&self.ws, p);
         let (text, shown) = render(&show, &head, &done.outputs, p.budget);
         let call = self.memory.call;

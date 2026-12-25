@@ -1,7 +1,7 @@
 //! From a transaction to files that passed the compiler and the tests, or to the old files.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use anchor_mcp::store::Workspace;
@@ -9,6 +9,7 @@ use anchor_mcp::store::Workspace;
 use crate::check::{self, CompileError, Verdict, compare, workspace_of};
 use crate::commit::{Failure, Transaction, commit};
 use crate::cpp::{self, Units};
+use crate::cpp_peek::Run;
 use crate::links::Test;
 use crate::peek::{Probes, clean, rows};
 use crate::servers::Servers;
@@ -17,6 +18,7 @@ use crate::testing::{Group, Outcome, Plan, alone, by_workspace, is_same, name_of
 
 const MAX_ERRORS: usize = 10;
 const MAX_FAILED: usize = 5;
+pub const PEEK_IS_OFF: &str = "`peek` and `eval` are off, because hcode runs with --no-exec";
 const OTHER_MODES: &str =
     "To keep a change that does not pass, use the check mode `report` or `off`";
 
@@ -61,8 +63,7 @@ impl Verify<'_> {
         tests: &[Test],
     ) -> Result<Vec<String>, Failure> {
         if self.no_exec {
-            let what = "`peek` and `eval` are off, because hcode runs with --no-exec";
-            return Err(Failure::Rejected(what.into()));
+            return Err(Failure::Rejected(PEEK_IS_OFF.into()));
         }
         if tests.is_empty() {
             let what = "`peek` needs a test that reaches this code, and there is none. To run it without a test, add a call: sym(\"f\") | eval(\"f(1)\")";
@@ -120,6 +121,99 @@ impl Verify<'_> {
         }
         out.extend(rows.iter().map(|r| format!("  {r}")));
         Ok(out)
+    }
+
+    /// Builds with the probes, runs the code of `eval` and these tests, and takes the probes out.
+    pub fn peek_cpp(
+        &mut self,
+        t: &Transaction,
+        probes: &Probes,
+        run: &Run,
+        tests: &[String],
+    ) -> Result<Vec<String>, Failure> {
+        self.write(t)?;
+        let rows = self.peek_cpp_rows(t, probes, run, tests);
+        self.take_back(t)?;
+        rows.map_err(Failure::Rejected)
+    }
+
+    fn peek_cpp_rows(
+        &self,
+        t: &Transaction,
+        probes: &Probes,
+        run: &Run,
+        tests: &[String],
+    ) -> Result<Vec<String>, String> {
+        let build = &run.build;
+        let program = run.program.as_ref();
+        let target = program.map(|p| &*p.name);
+        cpp::make(build, target, self.limit)
+            .map_err(|e| self.cpp_errors(t, program.is_some()).unwrap_or(e))?;
+        let mut out = Vec::new();
+        let values =
+            || tempfile::NamedTempFile::new().map_err(|e| format!("no file for `peek`: {e}"));
+        let mut add = |name: &str, state: &str, file: &Path, note: &str| {
+            let text = std::fs::read(file).unwrap_or_default();
+            let rows = rows(&probes.names, &String::from_utf8_lossy(&text));
+            out.push(format!("{name}: {state}"));
+            if rows.is_empty() {
+                out.push(format!("  {note}"));
+            }
+            out.extend(rows.iter().map(|r| format!("  {r}")));
+        };
+        let failed = |text: &str| format!("FAILED\n    {}", text.replace('\n', "\n    "));
+        if let Some(program) = program {
+            let file = values()?;
+            let state = match cpp::start(&program.path, build, file.path(), self.limit)? {
+                Ok(()) => "passed".into(),
+                Err(e) => failed(&e),
+            };
+            add(
+                "eval",
+                &state,
+                file.path(),
+                "no value before the program stopped",
+            );
+            return Ok(out);
+        }
+        for test in tests {
+            let file = values()?;
+            let result = cpp::ctest(
+                build,
+                std::slice::from_ref(test),
+                Some(file.path()),
+                self.limit,
+            )?;
+            let state = match (result.failed.values().next(), result.passed.is_empty()) {
+                (Some(text), _) => failed(text),
+                (None, true) => "did not run. `ctest` has no test with this name".into(),
+                (None, false) => "passed".into(),
+            };
+            add(test, &state, file.path(), "this code did not run");
+        }
+        Ok(out)
+    }
+
+    /// The errors of the compiler, with the code as the agent knows it.
+    fn cpp_errors(&self, t: &Transaction, is_eval: bool) -> Option<String> {
+        let units = cpp::units(t, |p| crate::overlay::show(self.ws, p)).ok()?;
+        let (mut errors, _) = cpp::check(&units, self.limit).ok()?;
+        for e in &mut errors {
+            let file = t.files.iter().find(|f| f.path == e.path);
+            let old = file.and_then(|f| f.old.as_ref());
+            if let Some(old) = old.filter(|o| e.line <= o.doc.lines.len()) {
+                e.source = old.doc.line(e.line - 1).to_string();
+            }
+        }
+        let title = match is_eval {
+            true => {
+                "the code does not compile with `eval`. It sees the names of the file, but no private members of a class"
+            }
+            false => {
+                "the code does not compile with `peek`. Without a value, it copies or moves the result: peek(\"value\") only looks at it"
+            }
+        };
+        (!errors.is_empty()).then(|| self.list(title.into(), &errors).join("\n"))
     }
     fn tested(&mut self, t: &Transaction, plan: &Plan) -> Result<(Vec<String>, Outcome), Failure> {
         let cut = match plan.is_cut {

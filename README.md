@@ -99,10 +99,11 @@ The editor itself is yours too. If something in it slows you down, tell the user
 
 ## Limits
 
-- `peek`, `eval`, and the search for tests are for Rust only. `rename`, `refs`, `context`, the links of `map`, the compiler check, and `test` are for Rust, and for C++ with CMake. Everything else works in 11 languages, and text changes work in all text files.
+- The search for tests is for Rust only. `rename`, `refs`, `context`, the links of `map`, the compiler check, `test`, `peek`, and `eval` are for Rust, and for C++ with CMake. Everything else works in 11 languages, and text changes work in all text files.
 - In C++, the check does not link, and does not see a file that is not in `compile_commands.json`. After a change of `CMakeLists.txt`, only `test` makes this list again.
 - `clangd` alone misses uses, without an error: before its index is ready, and in files that include a changed header. `hcode` waits, starts it again after each change, and removes the old parts of its index. The index is in `.cache/clangd` next to `compile_commands.json`.
 - `rename` in C++ does not see code behind an inactive `#if`, and some code in macros. The compiler check finds the second one.
+- In C++, `eval` needs a program with its own `main`, so it does not work with the `main` of GoogleTest. It does not see private members. With `gcc`, `peek` and `eval` show only the name of a struct.
 - On Windows, nothing of C++ but symbols and text changes is tested. The check needs `sh`, and a generator that makes `compile_commands.json`: Ninja does, Visual Studio does not.
 - The grammar of C++ has false errors for some correct code, such as `return void((a = 1, b))`. So the compiler decides, and not the syntax check.
 - `make` on macOS compares full seconds. After a build, `test` waits for the next second. Without this, a script that was taken back left the old program there, and its test failed for the old code too.

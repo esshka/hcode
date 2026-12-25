@@ -28,6 +28,8 @@ script text ──parse──> statements ──exec──> overlay (old and new
 | `src/guard.rs` | What a change removed without saying so | No |
 | `src/testing.rs` | `cargo test` for some tests, and its result | Yes |
 | `src/cpp.rs` | C++: who includes a file, the compiler check, and `ctest` | Yes |
+| `src/cpp_peek.rs`, `src/peek.h` | C++: where the probes of `peek` and `eval` go, and the text of a value | Through the overlay |
+| `src/cmake.rs` | The programs of a CMake build, and their files | Yes |
 | `src/verify.rs` | Write, check, test, and take back | Yes |
 | `src/context.rs` | The step `context`: code, types, signatures, uses, tests | Through `servers.rs` |
 | `src/seen.rs` | What the agent saw | No |
