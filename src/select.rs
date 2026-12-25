@@ -11,6 +11,7 @@ use anchor_mcp::lang::{Lang, Symbol};
 use regex::Regex;
 
 use crate::change::{is_rust, lines_of};
+use crate::cpp::is_cpp;
 use crate::overlay::{Located, Overlay};
 use crate::script::{Source, Step};
 
@@ -123,6 +124,13 @@ fn symbol(overlay: &mut Overlay, query: &str) -> Result<Place, String> {
             return Err(format!("{path}: no such file"));
         };
         let doc = overlay.doc(&real)?;
+        if is_cpp(&real) {
+            let all = doc.parsed().map_or(Vec::new(), |p| p.find(name));
+            let all: Vec<Place> = all.iter().map(|s| place_of(&real, &doc, s)).collect();
+            if all.len() > 1 {
+                return definition(&all).ok_or_else(|| overloads(name, &all, path));
+            }
+        }
         let count = doc.parsed().map_or(0, |p| p.find(name).len());
         return match find_symbol(&doc, name) {
             Ok(s) => Ok(place_of(&real, &doc, s)),
@@ -156,12 +164,19 @@ fn symbol(overlay: &mut Overlay, query: &str) -> Result<Place, String> {
             found.extend(all.into_iter().flatten().map(|s| place_of(path, doc, s)));
         }
     }
+    if let Some(p) = definition(&found) {
+        return Ok(p);
+    }
     match found.len() {
         1 => Ok(found.remove(0)),
         0 => {
             let all = overlay.having(None, None, |_| true)?;
             let near = similar_names(&all, query);
             Err(format!("no symbol `{query}`{near}"))
+        }
+        _ if is_cpp(&found[0].path) && found.iter().all(|p| p.path == found[0].path) => {
+            let path = overlay.show(&found[0].path);
+            Err(overloads(query, &found, &path))
         }
         n => {
             let names = found.iter().take(MAX_LIST).map(|p| match &p.kind {
@@ -178,6 +193,32 @@ fn symbol(overlay: &mut Overlay, query: &str) -> Result<Place, String> {
             ))
         }
     }
+}
+
+/// A C++ function has a declaration too, often in a header. The one place with the code is the
+/// function.
+fn definition(found: &[Place]) -> Option<Place> {
+    let full = |p: &Place| match &p.kind {
+        Kind::Symbol(s) => (s.full.clone(), s.body.is_some()),
+        _ => (String::new(), false),
+    };
+    let mut code = found.iter().filter(|p| full(p).1);
+    let first = code.next()?;
+    let is_same = |p: &Place| is_cpp(&p.path) && full(p).0 == full(first).0;
+    (code.next().is_none() && found.iter().all(is_same)).then(|| first.clone())
+}
+
+fn overloads(name: &str, found: &[Place], path: &str) -> String {
+    let lines = found.iter().filter_map(|p| match &p.kind {
+        Kind::Symbol(s) => Some(format!("{}-{}", s.lines.0 + 1, s.lines.1)),
+        _ => None,
+    });
+    let lines: Vec<String> = lines.collect();
+    format!(
+        "`{name}` is the name of {} symbols in {path}, in the lines {}. Select one with a part of its first line: find(\"text\", \"{path}\") | up",
+        found.len(),
+        lines.join(", ")
+    )
 }
 
 const MAX_SIMILAR: usize = 5;

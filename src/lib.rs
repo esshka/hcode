@@ -4,6 +4,7 @@ pub mod check;
 pub mod commands;
 pub mod commit;
 pub mod context;
+pub mod cpp;
 pub mod exec;
 pub mod format;
 pub mod guard;

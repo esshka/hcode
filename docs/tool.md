@@ -5,7 +5,7 @@ Select: body, find("text"), match("regex"), line (full lines), up (symbol around
 Change, the last step: replace("new"), sub("old word", "new"), before("lines"), after("lines"), delete, file("new path") | create("text"), rename("new_name") (Rust: all uses and module files).
 More than one place needs `all` or `expect(n)` before the change.
 Show, the last step: context (Rust code around: the symbol, types and functions it uses, its uses, tests), show, outline, count, file("a.rs") | lines(5, 20), peek("x", "y.len()") (values before this line while the tests run; find("f(x)") | peek: its result).
-Alone: map (your symbols, their links, what is open), test (after changes: runs the tests that reach them; a new failure takes the script back) or test("all").
+Alone: map (your symbols, their links, what is open), test (after changes: runs the tests that reach them; a new failure takes the script back) or test("all"). C++: name each one, test("name").
 After an error or a dry run: again("old part", "new part") corrects the kept script and runs it, again alone repeats it.
 Commands: help lists them, help("word") explains a word. To keep steps that you repeat: def name(a) { find("x($a)") | all | delete }.
 Example:

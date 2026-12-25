@@ -10,6 +10,7 @@ use regex::Regex;
 use crate::change::{edit, inner_lines, lines_of, splice};
 use crate::commands::{Commands, store};
 use crate::context::context;
+use crate::cpp::is_cpp;
 use crate::links::{self, Test};
 use crate::map::map;
 use crate::memory::{Focus, Memory};
@@ -17,7 +18,7 @@ use crate::overlay::Overlay;
 use crate::peek::Peek;
 use crate::report::Output;
 use crate::rust::Rust;
-use crate::script::{Change, Item, Output as Out, Source, Statement, Step};
+use crate::script::{Change, Item, Output as Out, Source, Statement, Step, Tests};
 use crate::seen::{Seen, Shown};
 use crate::select::{Kind, Place, Selection, home, narrow, place_of, source, text_of};
 use crate::testing::Plan;
@@ -111,8 +112,12 @@ pub fn exec(script: &[Item], env: &mut Env) -> Result<Done, Fault> {
                 );
                 done.outputs.push(Output::Text(text.map_err(at)?));
             }
-            Source::Test(true) => done.plan.get_or_insert_default().is_all = true,
-            Source::Test(false) => test_changes = Some(&s.source.pos),
+            Source::Test(Tests::All) => done.plan.get_or_insert_default().is_all = true,
+            Source::Test(Tests::Named(name)) => {
+                let plan = done.plan.get_or_insert_default();
+                plan.names.push(name.clone());
+            }
+            Source::Test(Tests::Changes) => test_changes = Some(&s.source.pos),
             _ => run(s, env, &mut done)?,
         }
     }
@@ -137,6 +142,10 @@ fn plan_changes(env: &mut Env, done: &mut Done) -> Result<(), String> {
         }
     }
     let plan = done.plan.get_or_insert_default();
+    let has_cpp = env.overlay.changed().any(|(p, _)| is_cpp(p));
+    if has_cpp && !plan.is_all && plan.names.is_empty() {
+        return Err("`test` cannot find the tests that reach C++ code. Name them, one in each statement: test(\"name\"), or run all: test(\"all\")".into());
+    }
     if symbols.len() > MAX_CHANGED {
         plan.is_all = true;
         return Ok(());

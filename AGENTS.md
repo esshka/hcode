@@ -27,6 +27,7 @@ script text ──parse──> statements ──exec──> overlay (old and new
 | `src/format.rs` | Keeps formatted Rust files formatted | Starts `rustfmt` |
 | `src/guard.rs` | What a change removed without saying so | No |
 | `src/testing.rs` | `cargo test` for some tests, and its result | Yes |
+| `src/cpp.rs` | C++: who includes a file, the compiler check, and `ctest` | Yes |
 | `src/verify.rs` | Write, check, test, and take back | Yes |
 | `src/context.rs` | The step `context`: code, types, signatures, uses, tests | Through `rust.rs` |
 | `src/seen.rs` | What the agent saw | No |

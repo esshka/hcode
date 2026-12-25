@@ -1,4 +1,4 @@
-//! `cargo test` for some tests, and its result.
+//! `cargo test` or `ctest` for some tests, and the result.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -6,18 +6,21 @@ use std::process::Command;
 use std::time::Duration;
 
 use crate::check::{run, workspace_of};
+use crate::cpp;
 use crate::links::Test;
 use crate::peek::VARIABLE;
 
 /// More names than this are a run of all tests.
 const MAX_NAMES: usize = 200;
-const MAX_ROWS: usize = 12;
+pub const MAX_ROWS: usize = 12;
 
 /// What a script wants to test.
 #[derive(Debug, Default)]
 pub struct Plan {
     pub is_all: bool,
     pub tests: Vec<Test>,
+    /// Tests that the script names.
+    pub names: Vec<String>,
     /// The search for tests stopped at its limit.
     pub is_cut: bool,
 }
@@ -67,7 +70,7 @@ pub fn is_same(line: &str, name: &str) -> bool {
     line == name || case || line.ends_with(&format!("::{name}"))
 }
 
-/// What one `cargo test` runs.
+/// What one `cargo test` or `ctest` runs.
 #[derive(Debug, Default)]
 pub struct Group {
     /// Empty: all tests.
@@ -75,6 +78,8 @@ pub struct Group {
     /// The options for the test programs. Empty: all programs.
     pub programs: BTreeSet<String>,
     pub is_known: bool,
+    /// The directory is a build of CMake.
+    pub is_cmake: bool,
 }
 
 /// The options that build only the program of this test.
@@ -104,11 +109,29 @@ fn program_of(test: &Test) -> Option<Vec<String>> {
     }
 }
 
-/// The tests for each Cargo workspace.
-pub fn by_workspace(plan: &Plan, changed: &BTreeSet<PathBuf>) -> BTreeMap<PathBuf, Group> {
+/// The tests for each Cargo workspace and for each build of CMake.
+pub fn by_workspace(
+    plan: &Plan,
+    changed: &BTreeSet<PathBuf>,
+    builds: &BTreeSet<PathBuf>,
+) -> BTreeMap<PathBuf, Group> {
     let mut out: BTreeMap<PathBuf, Group> = BTreeMap::new();
+    if plan.is_all || !plan.names.is_empty() {
+        let names = match plan.is_all {
+            true => Vec::new(),
+            false => plan.names.clone(),
+        };
+        let cargo = changed.iter().map(|r| (r, false));
+        for (root, is_cmake) in cargo.chain(builds.iter().map(|b| (b, true))) {
+            let group = Group {
+                names: names.clone(),
+                is_cmake,
+                ..Group::default()
+            };
+            out.insert(root.clone(), group);
+        }
+    }
     if plan.is_all {
-        out.extend(changed.iter().map(|r| (r.clone(), Group::default())));
         return out;
     }
     for t in &plan.tests {
@@ -127,6 +150,9 @@ pub fn by_workspace(plan: &Plan, changed: &BTreeSet<PathBuf>) -> BTreeMap<PathBu
 
 /// Runs these tests, or all if there are no names.
 pub fn test(root: &Path, group: &Group, limit: Duration) -> Result<Outcome, String> {
+    if group.is_cmake {
+        return cpp::test(root, group, limit);
+    }
     let mut command = cargo_test(root, group);
     if group.names.len() <= MAX_NAMES {
         command.args(&group.names);
@@ -164,6 +190,7 @@ pub fn alone(root: &Path, test: &Test, limit: Duration) -> Result<(Outcome, Stri
         names: vec![name_of(test)],
         is_known: programs.is_some(),
         programs: programs.into_iter().flatten().collect(),
+        is_cmake: false,
     };
     let file = tempfile::NamedTempFile::new().map_err(|e| format!("no file for `peek`: {e}"))?;
     // Test cases with a macro have a longer name, so the exact name finds none of them.

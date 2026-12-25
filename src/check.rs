@@ -24,10 +24,14 @@ pub struct CompileError {
 
 impl CompileError {
     /// The line number is not a part, because a change moves the lines below it. The message is
-    /// not a part, because it can be different for the library and for its tests.
+    /// not a part, because it can be different for the library and for its tests. C++ has no codes.
     fn key(&self) -> (PathBuf, String, String) {
         let source = self.source.trim().to_string();
-        (self.path.clone(), self.code.clone(), source)
+        let what = match self.code.is_empty() {
+            true => &self.message,
+            false => &self.code,
+        };
+        (self.path.clone(), what.clone(), source)
     }
 }
 
@@ -155,9 +159,10 @@ pub fn run(command: &mut Command, limit: Duration) -> Result<(bool, String, Stri
         .stderr(Stdio::piped());
     #[cfg(unix)]
     std::os::unix::process::CommandExt::process_group(command, 0);
+    let name = command.get_program().to_string_lossy().into_owned();
     let mut child = command
         .spawn()
-        .map_err(|e| format!("cannot start cargo: {e}"))?;
+        .map_err(|e| format!("cannot start {name}: {e}"))?;
     let all = |from: Option<Box<dyn Read + Send>>| {
         std::thread::spawn(move || {
             let mut bytes = Vec::new();
@@ -177,7 +182,7 @@ pub fn run(command: &mut Command, limit: Duration) -> Result<(bool, String, Stri
         if Instant::now() >= end {
             stop(&mut child);
             let seconds = limit.as_secs();
-            return Err(format!("cargo needs more than {seconds} s"));
+            return Err(format!("{name} needs more than {seconds} s"));
         }
         std::thread::sleep(Duration::from_millis(10));
     };

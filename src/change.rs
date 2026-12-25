@@ -174,10 +174,14 @@ pub fn hunks(old: &Doc, new: &Doc) -> Vec<(Range<usize>, Range<usize>)> {
         .collect()
 }
 
-/// Rejects a result with a new syntax error.
-pub fn check_syntax(t: &Transaction, show: impl Fn(&Path) -> String) -> Result<(), String> {
+/// Rejects a result with a new syntax error. `skip` is for the files that a compiler reads later.
+pub fn check_syntax(
+    t: &Transaction,
+    show: impl Fn(&Path) -> String,
+    skip: impl Fn(&Path) -> bool,
+) -> Result<(), String> {
     let mut problems = Vec::new();
-    for f in &t.files {
+    for f in t.files.iter().filter(|f| !skip(&f.path)) {
         let Some(new) = &f.new else { continue };
         let moved = f.from.as_ref().and_then(|from| {
             let source = t.files.iter().find(|s| s.path == *from)?;

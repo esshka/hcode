@@ -15,8 +15,15 @@ pub enum Source {
     Help(Option<String>),
     /// The symbols in focus and their links, with signatures or not.
     Map(bool),
-    /// The tests that reach the changes, or all tests.
-    Test(bool),
+    Test(Tests),
+}
+
+#[derive(Debug, Clone)]
+pub enum Tests {
+    /// The tests that reach the changes.
+    Changes,
+    All,
+    Named(String),
 }
 
 #[derive(Debug, Clone)]
@@ -89,7 +96,7 @@ pub const SOURCES: [(&str, &str); 8] = [
     ("match", "(regex) or (regex, glob)"),
     ("help", "() or (word)"),
     ("map", "() or (\"signatures\")"),
-    ("test", "() or (\"all\")"),
+    ("test", "() or (\"all\") or (name)"),
     ("again", "() or (old, new)"),
 ];
 
@@ -233,8 +240,9 @@ fn source(name: &str, args: Vec<Value>) -> Result<Source, String> {
         }
         ("map", None, ..) => Source::Map(false),
         ("map", Some(Value::Text(w)), None, _) if w == "signatures" => Source::Map(true),
-        ("test", None, ..) => Source::Test(false),
-        ("test", Some(Value::Text(w)), None, _) if w == "all" => Source::Test(true),
+        ("test", None, ..) => Source::Test(Tests::Changes),
+        ("test", Some(Value::Text(w)), None, _) if w == "all" => Source::Test(Tests::All),
+        ("test", Some(Value::Text(n)), None, _) => Source::Test(Tests::Named(some(n, name)?)),
         ("again", ..) => {
             return Err("`again` is for `run` only, and is alone in its script".into());
         }

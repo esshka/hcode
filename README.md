@@ -98,7 +98,10 @@ The editor itself is yours too. If something in it slows you down, tell the user
 
 ## Limits
 
-- `rename`, `refs`, `context`, the links of `map`, `test`, and the compiler check are for Rust only. Everything else works in 10 languages, and text changes work in all text files.
+- `rename`, `refs`, `context`, `peek`, and the links of `map` are for Rust only. The compiler check and `test` are for Rust, and for C++ with CMake. Everything else works in 11 languages, and text changes work in all text files.
+- In C++, the check does not link, and does not see a file that is not in `compile_commands.json`. After a change of `CMakeLists.txt`, only `test` makes this list again.
+- The grammar of C++ has false errors for some correct code, such as `return void((a = 1, b))`. So the compiler decides, and not the syntax check.
+- `make` on macOS compares full seconds. After a build, `test` waits for the next second. Without this, a script that was taken back left the old program there, and its test failed for the old code too.
 - `rename` does not change comments, documents, or code behind an inactive `cfg`. The answer lists where the old word stays.
 - `refs` and `context` leave out files that a deny rule blocks, and do not say so.
 - A broken test runs again with the old code, so a failure takes twice the time.
@@ -122,7 +125,7 @@ The plugin has the server and a short reminder at the start of each session. The
 
 For Codex: `codex mcp add hcode -- hcode mcp`. For others: the command `hcode` with the argument `mcp`. For more directories: `hcode mcp --root . --root ../other`.
 
-**It runs code of the project.** `cargo check` and `rust-analyzer` start build scripts and macros, and `test` starts tests. `rust-analyzer` starts at the first `rename`, `refs`, `context`, or `map`, also in `look`. For a project that you do not trust, use `hcode mcp --no-exec`. Then these functions are off.
+**It runs code of the project.** `cargo check` and `rust-analyzer` start build scripts and macros, the check of C++ starts the commands in `compile_commands.json`, and `test` starts builds and tests. `rust-analyzer` starts at the first `rename`, `refs`, `context`, or `map`, also in `look`. For a project that you do not trust, use `hcode mcp --no-exec`. Then these functions are off.
 
 **It stays in its place.** The server opens files only below its start directory. It obeys the `Read` and `Edit` deny rules of Claude Code, and does not write in `.git` or in the Claude settings. Without a deny rule, it can read `.env`.
 

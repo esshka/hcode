@@ -8,6 +8,7 @@ use anchor_mcp::store::Workspace;
 
 use crate::check::{self, CompileError, Verdict, compare, workspace_of};
 use crate::commit::{Failure, Transaction, commit};
+use crate::cpp::{self, Units};
 use crate::links::Test;
 use crate::peek::{clean, rows};
 use crate::rust::Rust;
@@ -114,15 +115,22 @@ impl Verify<'_> {
             true => ". There can be more: the search for tests stopped at its limit",
             false => "",
         };
-        if !plan.is_all && plan.tests.is_empty() {
+        if !plan.is_all && plan.tests.is_empty() && plan.names.is_empty() {
             let what = format!("test: NOTHING RAN, because no test reaches this code{cut}");
             return Ok((vec![what], Outcome::default()));
         }
         let mut roots = check::workspaces(t);
-        if roots.is_empty() {
-            roots.extend(workspace_of(&self.ws.cwd.join("any")));
+        let mut builds = cpp::builds(t);
+        if roots.is_empty() && builds.is_empty() {
+            let here = self.ws.cwd.join("any");
+            roots.extend(workspace_of(&here));
+            builds.extend(cpp::build_of(&here));
         }
-        let groups = by_workspace(plan, &roots);
+        let groups = by_workspace(plan, &roots, &builds);
+        if groups.is_empty() {
+            let what = "test: NOTHING RAN, because there is no Cargo project and no CMake build with compile_commands.json";
+            return Ok((vec![what.into()], Outcome::default()));
+        }
         let is_strict = self.mode == Mode::Strict && !t.files.is_empty();
         let mut result = Outcome::default();
         for (root, group) in &groups {
@@ -159,9 +167,10 @@ impl Verify<'_> {
             let title = format!("test: {} FAILED", result.failed.len());
             rows.extend(failures(title, result.failed.iter()));
         }
-        let what = match plan.is_all {
-            true => "of all tests",
-            false => "of the tests that reach this code",
+        let what = match (plan.is_all, plan.names.is_empty()) {
+            (true, _) => "of all tests",
+            (_, true) => "of the tests that reach this code",
+            _ => "of the tests in the script",
         };
         let ignored = match result.ignored {
             0 => String::new(),
@@ -173,7 +182,8 @@ impl Verify<'_> {
             let mut all = result.passed.iter().chain(result.failed.keys());
             all.any(|n| is_same(n, name))
         };
-        let missing: Vec<String> = plan.tests.iter().map(name_of).filter(|n| !ran(n)).collect();
+        let names = plan.tests.iter().map(name_of).chain(plan.names.clone());
+        let missing: Vec<String> = names.filter(|n| !ran(n)).collect();
         if !missing.is_empty() {
             rows.push(format!("test: did not run: {}", missing.join(", ")));
         }
@@ -204,25 +214,49 @@ impl Verify<'_> {
 
     /// Writes the transaction and checks it. In the mode `strict`, a bad one does not stay.
     fn checked(&mut self, t: &Transaction) -> Result<Vec<String>, Failure> {
-        let (mode, limit) = (self.mode, self.limit);
         self.write(t)?;
         if self.no_exec {
             return Ok(vec![
                 "check: none, because hcode runs with --no-exec".into(),
             ]);
         }
-        if mode == Mode::Off {
+        if self.mode == Mode::Off {
             return Ok(vec!["check: off".into()]);
         }
         let all = check::workspaces(t);
-        if all.is_empty() {
-            return Ok(vec![
-                "check: none, no Rust code of a Cargo project changed".into(),
-            ]);
-        }
-        match (check_all(&all, limit), mode) {
+        let units = match cpp::units(t, |p| self.ws.show(p)) {
+            Ok(units) => units,
+            Err(e) => {
+                self.take_back(t)?;
+                return Err(Failure::Rejected(format!("{e}\n{OTHER_MODES}")));
+            }
+        };
+        let mut rows = match all.is_empty() && units.is_empty() {
+            true if units.notes.is_empty() => {
+                vec!["check: none, no Rust code of a Cargo project changed".into()]
+            }
+            true => Vec::new(),
+            false => self.compiled(t, &all, &units)?,
+        };
+        rows.extend(units.notes);
+        Ok(rows)
+    }
+
+    fn compiled(
+        &mut self,
+        t: &Transaction,
+        all: &BTreeSet<PathBuf>,
+        units: &Units,
+    ) -> Result<Vec<String>, Failure> {
+        match (check_all(all, units, self.limit), self.mode) {
             (Ok(errors), _) if errors.is_empty() => {
-                Ok(vec!["check: passed, the code and its tests compile".into()])
+                let cpp = format!("{} C++ files compile", units.len());
+                let what = match (all.is_empty(), units.is_empty()) {
+                    (true, _) => cpp,
+                    (_, true) => "the code and its tests compile".into(),
+                    _ => format!("the code and its tests compile, and {cpp}"),
+                };
+                Ok(vec![format!("check: passed, {what}")])
             }
             (Ok(errors), Mode::Report) => {
                 let title = format!("check: {} compiler errors", errors.len());
@@ -233,7 +267,7 @@ impl Verify<'_> {
                 self.take_back(t)?;
                 Err(Failure::Rejected(format!("{e}\n{OTHER_MODES}")))
             }
-            (Ok(errors), _) => self.compared(t, errors, &all, limit),
+            (Ok(errors), _) => self.compared(t, errors, all, units),
         }
     }
 
@@ -242,10 +276,10 @@ impl Verify<'_> {
         t: &Transaction,
         errors: Vec<CompileError>,
         all: &BTreeSet<PathBuf>,
-        limit: Duration,
+        units: &Units,
     ) -> Result<Vec<String>, Failure> {
         self.take_back(t)?;
-        let before = check_all(all, limit)
+        let before = check_all(all, units, self.limit)
             .map_err(|e| Failure::Rejected(format!("the check of the old code: {e}")))?;
         match compare(&before, errors) {
             Verdict::Reject(new) => {
@@ -319,8 +353,12 @@ fn failures<'f>(
     rows
 }
 
-fn check_all(roots: &BTreeSet<PathBuf>, limit: Duration) -> Result<Vec<CompileError>, String> {
-    let mut all = Vec::new();
+fn check_all(
+    roots: &BTreeSet<PathBuf>,
+    units: &Units,
+    limit: Duration,
+) -> Result<Vec<CompileError>, String> {
+    let mut all = cpp::check(units, limit)?;
     for root in roots {
         all.extend(check::check(root, limit)?);
     }

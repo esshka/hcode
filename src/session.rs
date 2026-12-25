@@ -13,6 +13,7 @@ use crate::again::corrected;
 use crate::change::check_syntax;
 use crate::commands::Commands;
 use crate::commit::{Failure, FileChange, Transaction};
+use crate::cpp;
 use crate::exec::{Done, Env, Fault, exec};
 use crate::format::format;
 use crate::guard::lost;
@@ -182,7 +183,7 @@ impl Session {
             let names = insert(&mut overlay, &done.peeks).map_err(rejected)?;
             let t = overlay.transaction();
             drop(overlay);
-            check_syntax(&t, show)
+            check_syntax(&t, show, |_| false)
                 .map_err(|e| rejected(format!("the value does not fit there: {e}\n{PEEK_HINT}")))?;
             return self.peek(p, done, &t, &names);
         }
@@ -202,7 +203,10 @@ impl Session {
         }
         let t = overlay.transaction();
         drop(overlay);
-        check_syntax(&t, show).map_err(rejected)?;
+        // The grammar of C++ has false errors for correct code, so the compiler decides.
+        let has_compiler = !self.no_exec && !p.dry_run && p.check != Mode::Off;
+        let skip = |p: &Path| has_compiler && cpp::is_cpp(p) && cpp::database(p).is_some();
+        check_syntax(&t, show, skip).map_err(rejected)?;
         let mut head = lost(&t, text);
         if t.files.is_empty() && script.iter().any(|i| changes_code(i).is_some()) {
             head.push("no change: the files already have this text".into());
@@ -304,6 +308,7 @@ impl Session {
 
 fn planned(plan: &Plan) -> String {
     let names: Vec<String> = plan.tests.iter().map(name_of).collect();
+    let names = [names, plan.names.clone()].concat();
     match (plan.is_all, names.is_empty()) {
         (true, _) => "test: would run all tests".into(),
         (_, true) => "test: no test reaches this code".into(),
